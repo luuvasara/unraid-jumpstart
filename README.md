@@ -1,10 +1,12 @@
+<img src="icon.png" width="96" alt="Jump Start">
+
 # Jump Start for Unraid
 
 Gets Docker containers going again when Docker itself does not.
 
 When a VPN container restarts, the apps that use its network are cut off. They keep running, they can even stay healthy, and nothing tells you. Jump Start sees that they are no longer in the same network and restarts them, once the VPN container is up and healthy.
 
-Related: [Bulkhead](https://github.com/luuvasara/unraid-bulkhead) keeps the server reachable when memory runs out, and [Lookout](https://github.com/luuvasara/unraid-lookout) explains the errors in your logs.
+Related: [Lookout](https://github.com/luuvasara/unraid-lookout) explains the errors in your logs.
 
 ![The Containers tab](docs/screenshots/containers.png)
 
