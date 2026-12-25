@@ -7,8 +7,9 @@
   --js-mark: var(--brand-orange, #e8a33d);
   max-width: 1500px;
   overflow-wrap: anywhere;
+  text-align: left;
 }
-.js-app p { margin: .6rem 0; line-height: 1.5; }
+.js-app p { text-align: left; margin: .6rem 0; line-height: 1.5; }
 .js-app .js-h { margin: 2.6rem 0 .6rem; font-size: 1.6rem; font-weight: 600; text-transform: none; letter-spacing: normal; }
 .js-app .js-muted { color: var(--js-muted); }
 .js-app .js-read, .js-app .js-field p, .js-app > p { max-width: 95ch; }
@@ -22,12 +23,14 @@
 .js-app .js-note { padding: .8rem 1.2rem; border: 1px solid var(--js-line); position: sticky; bottom: 3rem; background: var(--background-color, Canvas); }
 
 .js-app table.js-table { width: 100%; border-collapse: collapse; margin: .8rem 0; table-layout: auto; }
-.js-app .js-table th, .js-app .js-table td { padding: .7rem 1rem .7rem 0; text-align: left; vertical-align: top; white-space: normal; border-bottom: 1px solid var(--js-line); }
+.js-app .js-table th, .js-app .js-table td { padding: .7rem 1rem .7rem 0; height: auto; line-height: 1.5; text-align: left; vertical-align: top; white-space: normal; border-bottom: 1px solid var(--js-line); }
+.js-app .js-table tr { height: auto; }
 .js-app .js-table th { font-weight: 600; }
+.js-app .js-table td { min-width: 9rem; }
 .js-app .js-table td > span { display: block; }
 .js-app .js-table td > .js-name { font-weight: 600; }
 .js-app .js-table td > .js-bad { border-left: 4px solid var(--js-mark); padding-left: .8rem; font-weight: 600; }
-.js-app .js-table select { width: 100%; min-width: 13rem; max-width: 22rem; margin: 0; }
+.js-app .js-table select { width: 100%; min-width: 16.5rem; max-width: 22rem; margin: 0; }
 .js-app .js-table time { white-space: nowrap; }
 
 .js-app .js-field { display: grid; grid-template-columns: minmax(18rem, 30rem) minmax(0, 1fr); gap: .2rem 2rem; margin: 1.4rem 0; align-items: center; }
@@ -39,7 +42,7 @@
 .js-app .js-filter legend { float: left; font-weight: 600; padding: 0; }
 .js-app .js-filter label { display: inline-flex; align-items: center; gap: .6rem; min-height: 24px; }
 .js-app .js-filter input { margin: 0; }
-.js-app .js-tl { list-style: none; margin: 1.4rem 0; padding: 0 0 0 2rem; border-left: 2px solid var(--js-line); }
+.js-app .js-tl { list-style: none; margin: 1.4rem 0 1.4rem 6px; padding: 0 0 0 2rem; border-left: 2px solid var(--js-line); }
 .js-app .js-tl li { margin: 0 0 2.6rem; position: relative; }
 .js-app .js-tl li[hidden] { display: none; }
 .js-app .js-tl li::before { content: ""; position: absolute; left: calc(-2rem - 6px); top: .5rem; width: 10px; height: 10px; border-radius: 50%; background: var(--text-color, currentColor); }
@@ -49,7 +52,7 @@
 .js-app .js-tl-top { color: var(--js-muted); }
 .js-app .js-tl-top > * + *::before { content: "\00b7"; margin: 0 .6rem; }
 .js-app .js-tl figure { margin: .8rem 0; padding: 0 0 0 1.4rem; border-left: 3px solid var(--js-line); max-width: 90ch; }
-.js-app .js-tl blockquote { margin: 0; padding: 0; border: 0; font-style: italic; color: inherit; }
+.js-app .js-tl blockquote { margin: 0; padding: 0; border: 0; background: none; font-size: inherit; font-style: italic; color: inherit; }
 .js-app .js-tl blockquote::before { content: "\201c"; }
 .js-app .js-tl blockquote::after { content: "\201d"; }
 .js-app .js-tl figcaption { color: var(--js-muted); }
