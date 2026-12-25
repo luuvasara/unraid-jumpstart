@@ -1,0 +1,46 @@
+Menu="JumpStart:2"
+Title="Settings"
+Tag="gear"
+Markdown="false"
+---
+<?php
+require_once "$docroot/plugins/unraid-jumpstart/include/page.php";
+$js_cfg = js_view()['cfg'];
+/* key => [label, what it does with an example and why, words for the choices] */
+$js_fields = [
+  'Service' => [
+    'SERVICE' => ['Jump Start', 'Off: nothing is watched, restarted or reported, also after a reboot. ex. Off while you rebuild your containers.', ['yes' => 'On', 'no' => 'Off']],
+  ],
+  'Containers that are cut off' => [
+    'LOST' => ['When a container is cut off', 'What to do when the container whose network it uses restarted. ex. Restart it, because it has no connection until then.', ['restart' => 'Restart it', 'notify' => 'Only tell me', 'off' => 'Do nothing']],
+    'STAY_UP' => ['Wait for the other container (seconds)', 'How long the other container must run first; with a health check, it must be healthy too. ex. 10. Raise it to 60 for a VPN container that connects slowly and has no health check.'],
+    'REPAIR_NOTICE' => ['Tell me after each restart', 'Sends an Unraid notification with the names and the reason. ex. Yes, so that you notice a VPN container that restarts every day.', ['yes' => 'Yes', 'no' => 'No']],
+  ],
+  'Containers that stay unhealthy' => [
+    'UNHEALTHY' => ['When a container stays unhealthy', 'Restarting is a choice per container, on the Containers tab: a database that repairs itself can be unhealthy for a while, and a restart makes that worse. ex. Only tell me.', ['notify' => 'Only tell me', 'off' => 'Do nothing']],
+    'UNHEALTHY_MINUTES' => ['Wait before acting (minutes)', 'Many containers recover by themselves. ex. 5. Raise it to 15 for a container that is slow after an update.'],
+    'MAX_RESTARTS' => ['Restarts at most', 'After this many, Jump Start tells you once and leaves the container alone until it is healthy again. ex. 3: more restarts rarely help.'],
+    'WINDOW_MINUTES' => ['Counted over (minutes)', 'The time over which restarts are counted, and the shortest time between two notifications about one container. ex. 60.'],
+  ],
+];
+?>
+<?=js_head()?>
+<div id="js-settings" class="js-app">
+  <form id="js-form" autocomplete="off">
+<?php foreach ($js_fields as $js_group => $js_set): ?>
+    <h3 class="js-h"><?=js_h($js_group)?></h3>
+<?php foreach ($js_set as $js_key => $js_f): $js_s = JS_SCHEMA[$js_key]; ?>
+    <div class="js-field">
+      <label for="js-<?=$js_key?>"><?=js_h($js_f[0])?>:</label>
+<?php if (isset($js_f[2])): ?>
+      <select id="js-<?=$js_key?>" data-key="<?=$js_key?>" aria-describedby="js-<?=$js_key?>-t"><?php foreach ($js_f[2] as $js_v => $js_t): ?><option value="<?=$js_v?>"<?=$js_cfg[$js_key] === $js_v ? ' selected' : ''?>><?=js_h($js_t . ($js_s[0] === $js_v ? ' (default)' : ''))?></option><?php endforeach; ?></select>
+<?php else: ?>
+      <input type="number" id="js-<?=$js_key?>" data-key="<?=$js_key?>" value="<?=js_h($js_cfg[$js_key])?>" min="<?=$js_s[2]?>" max="<?=$js_s[3]?>" step="1" required aria-describedby="js-<?=$js_key?>-t">
+<?php endif; ?>
+      <p id="js-<?=$js_key?>-t" class="js-muted"><?=js_h($js_f[1])?><?php if (!isset($js_f[2])): ?> From <?=$js_s[2]?> to <?=$js_s[3]?>, default <?=js_h($js_s[0])?>.<?php endif; ?></p>
+    </div>
+<?php endforeach; endforeach; ?>
+    <p class="js-actions"><button type="button" id="js-save">Apply</button></p>
+  </form>
+  <p id="js-note" class="js-note" role="status"></p>
+</div>

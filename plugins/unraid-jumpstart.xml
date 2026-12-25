@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Plugin>
+  <Name>Jump Start</Name>
+  <PluginAuthor>luuvasara</PluginAuthor>
+  <PluginURL>https://raw.githubusercontent.com/luuvasara/unraid-jumpstart/main/unraid-jumpstart.plg</PluginURL>
+  <Support>https://github.com/luuvasara/unraid-jumpstart/issues</Support>
+  <Project>https://github.com/luuvasara/unraid-jumpstart</Project>
+  <Icon>https://raw.githubusercontent.com/luuvasara/unraid-jumpstart/main/icon.png</Icon>
+  <Category>Tools:System</Category>
+  <MinVer>7.3.6</MinVer>
+  <License>GPL-2.0</License>
+  <ReadMe>https://github.com/luuvasara/unraid-jumpstart#readme</ReadMe>
+  <ExtraSearchTerms>docker restart container network vpn gluetun unhealthy health healthcheck autoheal watchdog monitor</ExtraSearchTerms>
+  <Overview>Restarts Docker containers that lost their network because the container that provides it restarted, for example apps behind a VPN container.
+
+- Cut-off containers are restarted once the other container is up and healthy.
+- Unhealthy containers: you are told, or they are restarted if you choose so for that container.
+- A container that you or another program stopped stays stopped.
+- Nothing is restarted while Appdata Backup runs.
+
+Settings, Jump Start shows each container, what was done and why.</Overview>
+  <Screenshot>https://raw.githubusercontent.com/luuvasara/unraid-jumpstart/main/docs/screenshots/containers.png</Screenshot>
+  <Screenshot>https://raw.githubusercontent.com/luuvasara/unraid-jumpstart/main/docs/screenshots/settings.png</Screenshot>
+</Plugin>

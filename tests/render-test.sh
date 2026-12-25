@@ -11,11 +11,11 @@ php "$HERE/tests/unit.php" >/dev/null && php "$HERE/tests/pages-test.php" >/dev/
 export JS_ROOT=$HERE/tests/.work/unit-root
 W=$HERE/tests/.work/render-web; rm -rf "$W"; mkdir -p "$W"
 fail=0; ok() { echo "ok   $*"; }; bad() { echo "FAIL $*"; fail=1; }
-TABS="Containers and settings=JumpStartContainers,History=JumpStartHistory,Timeline=JumpStartTimeline,About=JumpStartAbout"
+TABS="Containers=JumpStartContainers,Settings=JumpStartSettings,History=JumpStartHistory,Timeline=JumpStartTimeline,About=JumpStartAbout"
 for theme in black white gray azure; do
   web=$W/web-$theme; stage_web "$web" || exit 1
   port=$(free_port); start_harness "$web" "$port" "$theme" "$TABS"
-  for tab in 1 2 3 4; do
+  for tab in 1 2 3 4 5; do
     shot "http://127.0.0.1:$port/?tab=$tab" "$OUT/$theme-$tab.png"
     [ -s "$OUT/$theme-$tab.png" ] || bad "no screenshot $theme tab $tab"
   done

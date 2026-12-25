@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<CommunityApplications>
+  <Profile>Jump Start for Unraid restarts Docker containers that lost their network, and tells you about unhealthy ones. Support and questions: the GitHub issues of this repository.</Profile>
+  <Icon>https://raw.githubusercontent.com/luuvasara/unraid-jumpstart/main/icon.png</Icon>
+  <WebPage>https://github.com/luuvasara/unraid-jumpstart</WebPage>
+</CommunityApplications>

@@ -21,12 +21,12 @@
     var s = node('select');
     s.setAttribute('aria-label', label + ', ' + r.name);
     Object.keys(words).forEach(function (v) {
-      var o = node('option', v === '' ? 'As below (' + words[view.cfg[key === 'lost' ? 'LOST' : 'UNHEALTHY']] + ')' : words[v]);
+      var o = node('option', v === '' ? 'Use default (' + words[view.cfg[key === 'lost' ? 'LOST' : 'UNHEALTHY']] + ')' : words[v]);
       o.value = v;
       s.appendChild(o);
     });
     s.value = dirty[r.name] && dirty[r.name][key] !== undefined ? dirty[r.name][key] : r[key];
-    s.addEventListener('change', function () { (dirty[r.name] = dirty[r.name] || {})[key] = s.value; say('Not saved yet: press Apply.'); });
+    s.addEventListener('change', function () { (dirty[r.name] = dirty[r.name] || {})[key] = s.value; say('js-ct-note', 'Not saved yet: press Apply.'); });
     td.appendChild(s);
   }
   function health(td, r) {
@@ -66,7 +66,7 @@
     var s = el('js-status');
     if (!s) return;
     var on = view.cfg.SERVICE === 'yes', t = [];
-    t.push(view.running ? 'Jump Start is running.' : (view.running === null ? 'Not known whether Jump Start is running.' : (on ? 'Jump Start is not running. Press Apply to start it; the system log shows why it ended.' : 'Jump Start is off. Nothing is watched.')));
+    t.push(view.running ? 'Jump Start is running.' : (view.running === null ? 'Not known whether Jump Start is running.' : (on ? 'Jump Start is not running. Press Apply to start it. The system log shows why it ended.' : 'Jump Start is off. Nothing is watched.')));
     if (view.problem) t.push(view.problem);
     if (view.unraid) t.push('This version of Unraid restarts containers that lost their network itself, so Jump Start leaves that to it and only looks after unhealthy ones.');
     t.push('As of ' + new Date(view.time * 1000).toLocaleString() + '.');
@@ -90,29 +90,38 @@
   }
   function draw(v) { view = v; drawStatus(); drawContainers(); drawHistory(); }
 
-  function say(text) { var n = el('js-note'); if (n) n.textContent = text; }
-  function post(params, done) {
+  function say(id, text) { var n = el(id); if (n) n.textContent = text; }
+  function post(note, params, done) {
     busy = true;
     $.post(AJAX, params, function (d) {
       busy = false;
-      if (!d || typeof d !== 'object') { say('The answer was not the expected one. Load the page again; the session may have ended.'); done({}); return; }
-      if (!d.ok) say(d.error || 'It did not work.');
+      if (!d || typeof d !== 'object') { say(note, 'The answer was not the expected one. Load the page again; the session may have ended.'); done({}); return; }
+      if (!d.ok) say(note, d.error || 'It did not work.');
       done(d);
-    }).fail(function (x) { busy = false; say(x.status ? 'The server answered HTTP ' + x.status + '.' : 'No answer from the server.'); done({}); });
+    }).fail(function (x) { busy = false; say(note, x.status ? 'The server answered HTTP ' + x.status + '.' : 'No answer from the server.'); done({}); });
   }
-  function refresh() { if (!busy) post({ action: 'view' }, function (d) { if (d.view) draw(d.view); }); }
-  function save() {
-    var form = el('js-form'), s = {}, sent = dirty;
-    if (busy || !form.reportValidity()) return;
-    form.querySelectorAll('[data-key]').forEach(function (i) { s[i.getAttribute('data-key')] = i.type === 'number' ? String(Number(i.value)) : i.value; });
-    say('Saving...');
-    dirty = Object.create(null);
-    post({ action: 'save', settings: JSON.stringify(s), containers: JSON.stringify(sent) }, function (d) {
-      /* not saved: keep the choices, and those made meanwhile */
-      if (!d.ok) { Object.keys(sent).forEach(function (k) { dirty[k] = Object.assign({}, sent[k], dirty[k]); }); return; }
-      say(d.message);
+  function refresh() { if (!busy) post('js-ct-note', { action: 'view' }, function (d) { if (d.view) draw(d.view); }); }
+  /* each tab saves what it shows: the server keeps what isn't sent */
+  function save(note, settings, containers, failed) {
+    say(note, 'Saving...');
+    post(note, { action: 'save', settings: JSON.stringify(settings), containers: JSON.stringify(containers) }, function (d) {
+      if (!d.ok) { failed(); return; }
+      say(note, d.message);
       if (d.view) draw(d.view);
     });
+  }
+  function saveSettings() {
+    var form = el('js-form'), s = {};
+    if (busy || !form.reportValidity()) return;
+    form.querySelectorAll('[data-key]').forEach(function (i) { s[i.getAttribute('data-key')] = i.type === 'number' ? String(Number(i.value)) : i.value; });
+    save('js-note', s, {}, function () {});
+  }
+  function saveContainers() {
+    var sent = dirty;
+    if (busy) return;
+    dirty = Object.create(null);
+    /* not saved: keep the choices, and those made meanwhile */
+    save('js-ct-note', {}, sent, function () { Object.keys(sent).forEach(function (k) { dirty[k] = Object.assign({}, sent[k], dirty[k]); }); });
   }
   function filter() {
     var t = document.querySelector('input[name="js-thread"]:checked').value, n = 0;
@@ -127,9 +136,10 @@
     document.querySelectorAll('input[name="js-thread"]').forEach(function (r) { r.addEventListener('change', filter); });
     if (!d) return;
     draw(JSON.parse(d.textContent));
-    document.querySelectorAll('.js-save').forEach(function (b) { b.addEventListener('click', save); });
-    el('js-form').addEventListener('submit', function (e) { e.preventDefault(); save(); });
-    el('js-form').addEventListener('input', function () { say('Not saved yet: press Apply.'); });
+    el('js-ct-save').addEventListener('click', saveContainers);
+    el('js-save').addEventListener('click', saveSettings);
+    el('js-form').addEventListener('submit', function (e) { e.preventDefault(); saveSettings(); });
+    el('js-form').addEventListener('input', function () { say('js-note', 'Not saved yet: press Apply.'); });
     el('js-refresh').addEventListener('click', refresh);
     document.addEventListener('visibilitychange', function () { if (!document.hidden) refresh(); });
   }

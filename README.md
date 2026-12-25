@@ -1,16 +1,52 @@
-# Jump Start
+# Jump Start for Unraid
 
-An Unraid plugin that gets Docker containers going again when Docker itself does not.
+Gets Docker containers going again when Docker itself does not.
 
-- **Lost network.** A container that uses the network of another container, for example an app behind a VPN container, is cut off when that other container restarts. It keeps running and can even stay healthy. Jump Start sees that the two are no longer in the same network and restarts the one that was left behind, once the other one is up and healthy.
-- **Unhealthy.** Docker shows that a health check fails and does nothing. Jump Start tells you when a container stays unhealthy, and restarts it if you choose so for that container, at most 3 times in an hour. Restarting all of them would be wrong: a database that repairs itself can be unhealthy for a while.
+When a VPN container restarts, the apps that use its network are cut off. They keep running, they can even stay healthy, and nothing tells you. Jump Start sees that they are no longer in the same network and restarts them, once the VPN container is up and healthy.
 
-A container that you or another program stopped stays stopped. Nothing is restarted while Appdata Backup runs. Jump Start waits for messages of Docker and does not poll, and it writes to the flash drive only when you save settings.
+Related: [Bulkhead](https://github.com/luuvasara/unraid-bulkhead) keeps the server reachable when memory runs out, and [Lookout](https://github.com/luuvasara/unraid-lookout) explains the errors in your logs.
 
-Settings, Jump Start shows each container, what was done and why, and a timeline of how this gap in Docker came about, with sources.
+![The Containers tab](docs/screenshots/containers.png)
 
-Needs Unraid 7.3.6 or newer.
+## What it does
+
+| A container | Jump Start |
+|---|---|
+| is cut off, because the container whose network it uses restarted | restarts it |
+| stays unhealthy for 5 minutes | tells you, or restarts it if you choose so for that container, at most 3 times in an hour |
+| was stopped by you or another program | leaves it stopped |
+
+Unhealthy containers are not all restarted by default: a database that repairs itself can be unhealthy for a while, and a restart makes that worse.
+
+Nothing is restarted while Appdata Backup runs. Jump Start waits for messages from Docker instead of asking again and again, and it writes to the flash drive only when you save settings.
+
+## The tabs
+
+Settings, Jump Start:
+
+- **Containers**: each container with its health, whose network it uses, whether it is connected, and what to do when it is not.
+- **Settings**: what to do by default, and how long to wait. Each setting says why and gives an example.
+- **History**: what was restarted, when and why.
+- **Timeline**: how this gap in Docker came about, from the first request in 2016 until now, with sources.
+
+![The Settings tab](docs/screenshots/settings.png)
+
+![The History tab](docs/screenshots/history.png)
+
+The screenshots show example data.
+
+## Install
+
+Unraid 7.3.6 or later. In the Plugins tab, Install Plugin:
+
+```
+https://raw.githubusercontent.com/luuvasara/unraid-jumpstart/main/unraid-jumpstart.plg
+```
+
+## Support
+
+Questions and bugs: [GitHub issues](https://github.com/luuvasara/unraid-jumpstart/issues).
 
 ## Licence
 
-GPL, version 2. See [LICENSE](LICENSE).
+GPL-2.0, see [LICENSE](LICENSE).

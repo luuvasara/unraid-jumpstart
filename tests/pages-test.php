@@ -12,7 +12,7 @@ $evil = '</script><img src=x onerror=alert(1)>';
 $h = [['time' => 1798190000, 'name' => 'web', 'what' => 'restarted', 'why' => 'vpn, whose network it uses, restarted and left it without a connection.', 'ok' => true], ['time' => 1798189000, 'name' => 'db', 'what' => 'failed', 'why' => $evil, 'ok' => false]];
 file_put_contents("$R/var/run/unraid-jumpstart/state.json", json_encode(['wait' => [], 'last' => ['web' => $h[0]], 'history' => $h]));
 $html = '';
-foreach (['JumpStart', 'JumpStartContainers', 'JumpStartHistory', 'JumpStartTimeline'] as $p) {
+foreach (['JumpStart', 'JumpStartContainers', 'JumpStartSettings', 'JumpStartHistory', 'JumpStartTimeline'] as $p) {
   $parts = explode("\n---\n", file_get_contents("$docroot/plugins/unraid-jumpstart/$p.page"), 2);
   if (!preg_match('/^Menu="/m', $parts[0]) || !preg_match('/^Title="/m', $parts[0])) { echo "FAIL $p: header\n"; $fail++; }
   file_put_contents("$HERE/tests/.work/page-$p.php", $parts[1] ?? '');

@@ -11,6 +11,7 @@
 }
 .js-app p { text-align: left; margin: .6rem 0; line-height: 1.5; }
 .js-app .js-h { margin: 2.6rem 0 .6rem; font-size: 1.6rem; font-weight: 600; text-transform: none; letter-spacing: normal; }
+.js-app .js-facts { list-style: disc; margin: 1.2rem 0; padding: 0 0 0 2rem; max-width: 95ch; line-height: 1.7; }
 .js-app .js-muted { color: var(--js-muted); }
 .js-app .js-read, .js-app .js-field p, .js-app > p { max-width: 95ch; }
 .js-app .js-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

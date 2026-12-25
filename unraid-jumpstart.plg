@@ -1,13 +1,13 @@
 <?xml version='1.0' standalone='yes'?>
 <!DOCTYPE PLUGIN [
   <!ENTITY name      "unraid-jumpstart">
-  <!ENTITY author    "Jump Start project">
-  <!ENTITY version   "2026.12.25a">
+  <!ENTITY author    "luuvasara">
+  <!ENTITY version   "2026.12.25b">
   <!ENTITY gitURL    "https://raw.githubusercontent.com/luuvasara/unraid-jumpstart/main">
   <!ENTITY pluginURL "&gitURL;/&name;.plg">
   <!ENTITY pkg       "&name;-&version;-x86_64-1.txz">
   <!ENTITY pkgURL    "&gitURL;/packages/&pkg;">
-  <!ENTITY md5       "7ca44258243d1dfe18fdaa40f50c5ffa">
+  <!ENTITY md5       "b020ac69571afa81ed88e6a35ca69aef">
 ]>
 <!-- Jump Start restarts Docker containers that lost their network because the container that provides it restarted, and
      tells about unhealthy containers, or restarts the ones the user chose.
@@ -17,6 +17,10 @@
         launch="Settings/JumpStart" pluginURL="&pluginURL;" support="https://github.com/luuvasara/unraid-jumpstart/issues">
 
 <CHANGES>
+###2026.12.25b
+- The settings have a tab of their own, and each tab saves only what it shows.
+- Shorter texts on all tabs, and a description on the Plugins page.
+
 ###2026.12.25a
 - First version. Containers that use the network of another container (for example apps behind a VPN container) are restarted when that container restarted and left them without a connection. This is on by default, and can be changed for all containers or for each one.
 - Containers that stay unhealthy: you are told after 5 minutes. For the containers you choose, Jump Start restarts them instead, at most 3 times in 60 minutes.
