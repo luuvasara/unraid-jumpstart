@@ -45,7 +45,7 @@ function start(name, tell = true) {
   fs.symlinkSync(`net:[${c.ns}]`, `${R}/proc/${c.pid}/ns/net`);
   if (tell) event(c, 'start');
 }
-function end(name) { const c = at(name); fs.rmSync(`${R}/proc/${c.pid}`, { recursive: true, force: true }); c.running = false; c.pid = 0; c.finished = new Date().toISOString() + '-' + pid; event(c, 'die', { exitCode: '0' }); }
+function end(name) { const c = at(name); fs.rmSync(`${R}/proc/${c.pid}`, { recursive: true, force: true }); c.running = false; c.ends = (c.ends || 0) + 1; c.pid = 0; c.finished = new Date().toISOString() + '-' + pid; event(c, 'die', { exitCode: '0' }); }
 function again(name) { end(name); start(name); }   // it restarts by itself
 function signal(name, s) { event(at(name), 'kill', { signal: String(s) }); }
 const health = (name, h) => { at(name).health = h; event(at(name), 'health_status: ' + h); };
@@ -107,11 +107,11 @@ async function edge() {
   for (const old of [0n, 5000n]) {
     await scene('the user stops it during its restart' + (old ? ', the events come in another order' : '')); pair({ slow: 600 }); await cli('start'); await quiet(5); again('vpn');
     await until(() => did('stop', 'a') === 1, 'the restart begins'); await sleep(100); nano -= old; signal('a', 15); nano += old;
-    await until(() => !at('a').running, 'it ended'); await quiet(90); ok(did('start', 'a') === 0, 'it stays stopped');
+    await until(() => at('a').ends, 'it ended'); await quiet(90); ok(did('start', 'a') === 0, 'it stays stopped');
   }
 
   await scene('Docker reports a failed stop, the container ends later'); pair({ stuck: 1200 }); await cli('start'); again('vpn');
-  await until(() => did('stop', 'a') === 1, 'the restart begins'); await until(() => !at('a').running, 'it ended'); at('a').stuck = 0; await until(() => joined('a'), 'it is started');
+  await until(() => did('stop', 'a') === 1, 'the restart begins'); await until(() => at('a').ends, 'it ended'); at('a').stuck = 0; await until(() => joined('a'), 'it is started');
   await scene('the same, and someone else stops it meanwhile'); pair({ stuck: 9e6 }); await cli('start'); again('vpn');
   await until(() => state().last.a && !state().last.a.ok, 'the stop failed'); signal('a', 15); await quiet(3); end('a'); await quiet(300); ok(did('start', 'a') === 0, 'it stays stopped');
 
@@ -129,7 +129,7 @@ async function edge() {
 
   for (const t of [200, -1]) {
     await scene('killed during a stop, stop time ' + t); pair({ slow: 2500, timeout: t }); await cli('start'); again('vpn'); await until(() => did('stop', 'a') === 1, 'the restart begins'); await sleep(200); kill9(); await sleep(200); await cli('start');
-    await until(() => !at('a').running, 'it ended'); await until(() => joined('a'), 'the next daemon starts it');
+    await until(() => at('a').ends, 'it ended'); await until(() => joined('a'), 'the next daemon starts it');
   }
   await scene('the parent restarts every 8 minutes', { REPAIR_NOTICE: 'no' }); pair(); await cli('start'); await quiet(5);
   for (let i = 0; i < 9; i++) { again('vpn'); await quiet(480); } ok(joined('a') && did('stop', 'a') === 9, 'connected again each time');

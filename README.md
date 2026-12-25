@@ -6,7 +6,7 @@ Gets Docker containers going again when Docker itself does not.
 
 When a VPN container restarts, the apps that use its network are cut off. They keep running, they can even stay healthy, and nothing tells you. Jump Start sees that they are no longer in the same network and restarts them, once the VPN container is up and healthy.
 
-Related: [Lookout](https://github.com/luuvasara/unraid-lookout) explains the errors in your logs.
+Related: [Lookout](https://github.com/luuvasara/unraid-lookout) explains the errors in your logs, [Timetable](https://github.com/luuvasara/unraid-timetable) shows which scheduled jobs run when.
 
 ![The Containers tab](docs/screenshots/containers.png)
 
