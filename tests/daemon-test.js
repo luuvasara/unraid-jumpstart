@@ -126,6 +126,7 @@ const quiet = s => sleep(s * 1000 / SPEED);   // seconds of the daemon's time
   await cli('start'); at('vpn').health = 'starting'; again('vpn'); await quiet(60);
   ok(did('stop', 'a') === 0 && /healthy/.test(state().wait.a), 'waits while the parent is starting: ' + state().wait.a);
   const job = spawnSync('bash', ['-c', 'exec -a "php /usr/local/emhttp/plugins/appdata.backup.beta/scripts/backup.php" sleep 60 >/dev/null 2>&1 & echo $!']).stdout.toString().trim();
+  await until(() => fs.readFileSync(`/proc/${job}/cmdline`, 'utf8').startsWith('php '), 'the stand-in for the backup runs');   // while a program is being started this file is empty
   fs.mkdirSync(`${R}/proc/${job}`, { recursive: true }); fs.writeFileSync(`${R}/proc/${job}/cmdline`, fs.readFileSync(`/proc/${job}/cmdline`));
   fs.mkdirSync(R + '/tmp/appdata.backup'); fs.writeFileSync(R + '/tmp/appdata.backup/running', job);
   health('vpn', 'healthy'); await quiet(40); ok(did('stop', 'a') === 0 && /Backup/.test(state().wait.a), 'waits for Appdata Backup');
