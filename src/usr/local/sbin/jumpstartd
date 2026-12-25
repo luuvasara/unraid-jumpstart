@@ -58,12 +58,14 @@ final class JumpStart {
   private array $last = [];         // name => last action
   private array $history = [];
   private string $written = '';
+  private array $journal = [];      // the IDs in pending.json
 
   public function __construct() {
     foreach (['state.json', 'pending.json'] as $f) $d[$f] = js_read_json(js_run($f)) ?? [];
     $this->last = (array)($d['state.json']['last'] ?? []);
     $this->history = array_slice((array)($d['state.json']['history'] ?? []), 0, JS_HISTORY);
     $this->restarts = array_filter((array)($d['state.json']['restarts'] ?? []), 'is_array');
+    $this->journal = $d['pending.json'];
     foreach ($d['pending.json'] as $id => $j) {
       if (!is_array($j) || !isset($j['name'], $j['kind'], $j['parent'], $j['why'], $j['began'], $j['timeout'])) continue;
       note("{$j['name']}: finishing a restart that an earlier run began");
@@ -386,6 +388,8 @@ final class JumpStart {
         foreach ($tell as $name) $this->record($name, 'told', "{$p['Name']}, whose network it uses, restarted. It has no connection until it restarts.");
       }
       foreach ($start as $id => $name) {
+        $why = $this->notNow($id);   // the ones before it count too
+        if ($why !== '') { $this->wait[$name] = "Not restarted yet: $why."; continue; }
         if (!$this->parents[$pid]['used']) { $this->parents[$pid]['used'] = true; $this->parents[$pid]['rounds']++; }
         $key = "$pid {$p['StartedAt']}";
         $this->tried[$id] = ['key' => $key, 'n' => ($this->tried[$id]['key'] ?? '') === $key ? $this->tried[$id]['n'] + 1 : 0, 'at' => now()];
@@ -646,8 +650,11 @@ final class JumpStart {
     foreach ($this->jobs as $id => $j) $keep[$id] = array_intersect_key($j, array_flip(['name', 'kind', 'parent', 'why', 'began', 'timeout', 'signal', 'n']));
     foreach ($this->left as $id => $l) $keep[$id] ??= ['name' => $l['name'], 'kind' => $l['kind'], 'parent' => '', 'why' => $l['why'], 'began' => time(), 'timeout' => 0, 'signal' => 'TERM', 'n' => $l['n']];
     if ($keep) js_write_json(js_run('pending.json'), $keep); else @unlink(js_run('pending.json'));
+    $this->journal = $keep;
   }
   private function write(): void {
+    /* what is given up must not be started by a later run */
+    if (array_diff_key($this->journal, $this->jobs + $this->left)) $this->pending();
     $jobs = [];
     foreach ($this->jobs as $j) $jobs[$j['name']] = $j['phase'] === 'stop' ? 'Stopping it for a restart.' : ($j['phase'] === 'start' ? 'Starting it.' : 'Restarting it.');
     $d = ['docker' => (bool)$this->events, 'answers' => $this->silent === 0, 'problem' => $this->problem, 'unraid' => js_unraid_does_it(), 'wait' => $jobs + $this->wait, 'last' => $this->last, 'restarts' => $this->restarts, 'history' => $this->history];

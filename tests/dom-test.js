@@ -5,6 +5,7 @@ const here = path.join(__dirname, '..');
 const html = fs.readFileSync(path.join(here, 'tests/.work/pages.html'), 'utf8').replace(/<script defer src="[^"]+"><\/script>/g, '');
 const js = fs.readFileSync(path.join(here, 'src/usr/local/emhttp/plugins/unraid-jumpstart/assets/jumpstart.js'), 'utf8');
 let fail = 0, n = 0;
+process.exitCode = 1;   // jsdom only prints an exception in a listener
 const ok = (c, what) => { n++; console.log((c ? 'ok   ' : 'FAIL ') + what); if (!c) fail++; };
 const w = new JSDOM('<!DOCTYPE html><html lang="en"><body>' + html + '</body></html>', { runScripts: 'outside-only' }).window, d = w.document;
 const posts = [];
@@ -46,6 +47,8 @@ const q = posts[posts.length - 1], qs = JSON.parse(q.settings);
 ok(posts.length === c0 + 1 && Object.keys(qs).length === 8 && qs.STAY_UP === '30' && q.containers === '{}', 'the Settings tab sends all 8 settings and no container');
 ok(note('js-note') === 'Saved.' && d.querySelector('#js-rows select').value === 'off', 'and a choice not saved on the Containers tab stays');
 ok(Array.from(d.querySelectorAll('.js-field')).every(f => /ex\. /.test(f.textContent) && f.querySelector('label').getAttribute('for') === f.querySelector('[data-key]').id), 'every setting has a label, a reason and an example');
+reply = () => { pick(d.querySelector('#js-rows select'), 'notify'); return { ok: true, message: 'Saved.', view: data }; }; d.getElementById('js-ct-save').click();
+ok(/not saved yet/.test(note('js-ct-note')) && d.querySelector('#js-rows select').value === 'notify', 'a change made while Apply runs is kept and said to be not saved');
 const li = Array.from(d.querySelectorAll('.js-tl > li')), r = Array.from(d.querySelectorAll('input[name="js-thread"]'));
 r[2].checked = true; r[2].dispatchEvent(new w.Event('change'));
 ok(li.length >= 15 && li.every(x => x.hidden === (x.dataset.thread !== 'network')) && parseInt(d.getElementById('js-tl-count').textContent, 10) === li.filter(x => !x.hidden).length, 'timeline: the filter');

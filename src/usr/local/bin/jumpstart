@@ -31,15 +31,21 @@ function stop(): int {
     $args = $pid > 1 ? explode("\0", (string)@file_get_contents("/proc/$pid/cmdline")) : [];
     if (in_array(js_p('/usr/local/sbin/jumpstartd'), $args, true)) posix_kill($pid, SIGKILL);
     if (!wait_for(fn() => js_running() === false, 5)) { fwrite(STDERR, "Jump Start could not be stopped.\n"); return 1; }
-    $names = implode(', ', array_map(fn($j) => js_text((string)($j['name'] ?? '')), js_read_json(js_run('pending.json')) ?? []));
-    echo 'Jump Start was ended while a restart was in progress' . ($names !== '' ? ": $names" : '') . ". It finishes it at its next start. When you remove the plugin, check that these containers run.\n";
+    echo "Jump Start was ended while a restart was in progress.\n";
+    not_started();
     return 0;
   }
   echo "Jump Start is stopped.\n";
+  not_started();
   return 0;
 }
+/* Containers that were stopped for a restart and do not run again yet */
+function not_started(): void {
+  $names = implode(', ', array_map(fn($j) => js_text((string)($j['name'] ?? '')), js_read_json(js_run('pending.json')) ?? []));
+  if ($names !== '') echo "Stopped for a restart and perhaps not started again: $names. Jump Start starts them when it runs again. When you remove the plugin, start them on the Docker page.\n";
+}
 function call(string $command, float $wait): int {
-  if (!js_running()) { echo "Jump Start is not running.\n"; return 0; }
+  if (js_running() === false) { echo "Jump Start is not running.\n"; return 0; }
   $a = js_control($command, $wait);
   if ($a === 'ok') return 0;
   fwrite(STDERR, 'Jump Start: ' . ($a ?? 'no answer') . "\n");

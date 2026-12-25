@@ -6,7 +6,7 @@
   var LOST = { '': '', restart: 'Restart it', notify: 'Only tell me', off: 'Do nothing' };
   var SICK = { '': '', notify: 'Only tell me', restart: 'Restart it', off: 'Do nothing' };
   var WHAT = { restarted: 'Restarted', failed: 'Not restarted', told: 'You were told', left: 'Left alone', 'gave up': 'Gave up' };
-  var view = null, dirty = Object.create(null), busy = false;
+  var view = null, dirty = Object.create(null), busy = false, edits = { 'js-note': 0, 'js-ct-note': 0 };
   function el(id) { return document.getElementById(id); }
   function node(tag, text, cls) { var n = document.createElement(tag); if (text) n.textContent = text; if (cls) n.className = cls; return n; }
   function when(t) {
@@ -26,7 +26,7 @@
       s.appendChild(o);
     });
     s.value = dirty[r.name] && dirty[r.name][key] !== undefined ? dirty[r.name][key] : r[key];
-    s.addEventListener('change', function () { (dirty[r.name] = dirty[r.name] || {})[key] = s.value; say('js-ct-note', 'Not saved yet: press Apply.'); });
+    s.addEventListener('change', function () { (dirty[r.name] = dirty[r.name] || {})[key] = s.value; edited('js-ct-note'); });
     td.appendChild(s);
   }
   function health(td, r) {
@@ -91,6 +91,7 @@
   function draw(v) { view = v; drawStatus(); drawContainers(); drawHistory(); }
 
   function say(id, text) { var n = el(id); if (n) n.textContent = text; }
+  function edited(note) { edits[note]++; say(note, 'Not saved yet: press Apply.'); }
   function post(note, params, done) {
     busy = true;
     $.post(AJAX, params, function (d) {
@@ -103,10 +104,11 @@
   function refresh() { if (!busy) post('js-ct-note', { action: 'view' }, function (d) { if (d.view) draw(d.view); }); }
   /* each tab saves what it shows: the server keeps what isn't sent */
   function save(note, settings, containers, failed) {
+    var before = edits[note];
     say(note, 'Saving...');
     post(note, { action: 'save', settings: JSON.stringify(settings), containers: JSON.stringify(containers) }, function (d) {
       if (!d.ok) { failed(); return; }
-      say(note, d.message);
+      say(note, edits[note] === before ? d.message : 'Saved. What you changed since then is not saved yet: press Apply.');
       if (d.view) draw(d.view);
     });
   }
@@ -139,7 +141,7 @@
     el('js-ct-save').addEventListener('click', saveContainers);
     el('js-save').addEventListener('click', saveSettings);
     el('js-form').addEventListener('submit', function (e) { e.preventDefault(); saveSettings(); });
-    el('js-form').addEventListener('input', function () { say('js-note', 'Not saved yet: press Apply.'); });
+    el('js-form').addEventListener('input', function () { edited('js-note'); });
     el('js-refresh').addEventListener('click', refresh);
     document.addEventListener('visibilitychange', function () { if (!document.hidden) refresh(); });
   }

@@ -146,6 +146,20 @@ const quiet = s => sleep(s * 1000 / SPEED);   // seconds of the daemon's time
   at('a').slow = 1000; again('vpn'); await quiet(30); await until(() => did('stop', 'a') === 3, 'once more'); o = await cli('stop');
   ok(o.out === 'Jump Start is stopped.' && at('a').running, 'an orderly stop finishes the restart first');
 
+  await scene('eight at once');
+  const eight = [...'abcdefgh'].map(c => 'k' + c); add('vpn'); start('vpn', false); for (const c of eight) { add(c, { parent: 'vpn', slow: 800 }); start(c, false); }
+  await cli('start'); again('vpn'); await until(() => did('stop', 'ka') === 1, 'it begins'); await quiet(8);
+  ok(eight.filter(c => did('stop', c)).length === 6, 'six at a time: ' + eight.filter(c => did('stop', c)).length);
+  await until(() => eight.every(c => at(c).ns === at('vpn').ns && did('stop', c) === 1), 'then the others, each once');
+
+  await scene('a retry that is called off');
+  add('vpn'); start('vpn', false); add('a', { parent: 'vpn', startFails: 99 }); start('a', false); await cli('start'); again('vpn'); await until(() => did('start', 'a') === 1, 'the start fails');
+  o = await cli('stop'); ok(/not started again: a\./.test(o.out), 'a stop names the container that is left: ' + o.out);
+  await cli('start'); await until(() => did('start', 'a') >= 2, 'the next daemon tries again');
+  settings({}, { a: { lost: 'off' } }); await cli('reload'); await until(() => /as chosen/.test((state().last.a || {}).why), 'the choice changes to do nothing');
+  o = await cli('stop'); ok(o.out === 'Jump Start is stopped.' && !fs.existsSync(RUN + '/pending.json'), 'nothing is kept for a later run'); at('a').startFails = 0; await cli('start'); await quiet(60);
+  ok(!at('a').running, 'and a later run leaves it stopped');
+
   await scene('unhealthy', { UNHEALTHY_MINUTES: '1', WINDOW_MINUTES: '10', MAX_RESTARTS: '2' }, { pick: { unhealthy: 'restart' }, off: { unhealthy: 'off' } });
   for (const c of ['db', 'pick', 'off', 'short']) { add(c, { health: 'healthy' }); start(c, false); } add('kid', { parent: 'pick', health: 'healthy' }); start('kid', false);
   await cli('start'); await quiet(3); for (const c of ['db', 'pick', 'off', 'short', 'kid']) health(c, 'unhealthy'); await quiet(30); health('short', 'healthy'); ok(did('stop', 'pick') === 0, 'not at once');
