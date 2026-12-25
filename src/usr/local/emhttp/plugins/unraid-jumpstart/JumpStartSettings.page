@@ -19,7 +19,7 @@ $js_fields = [
   'Containers that stay unhealthy' => [
     'UNHEALTHY' => ['When a container stays unhealthy', 'Restarting is a choice per container, on the Containers tab: a database that repairs itself can be unhealthy for a while, and a restart makes that worse. ex. Only tell me.', ['notify' => 'Only tell me', 'off' => 'Do nothing']],
     'UNHEALTHY_MINUTES' => ['Wait before acting (minutes)', 'Many containers recover by themselves. ex. 5. Raise it to 15 for a container that is slow after an update.'],
-    'MAX_RESTARTS' => ['Restarts at most', 'After this many, Jump Start tells you once and leaves the container alone until it is healthy again. ex. 3: more restarts rarely help.'],
+    'MAX_RESTARTS' => ['Restarts at most', 'After this many within the time below, or this many in a row, Jump Start tells you once and leaves the container alone until it is healthy again or you start it. ex. 3: more restarts rarely help.'],
     'WINDOW_MINUTES' => ['Counted over (minutes)', 'The time over which restarts are counted, and the shortest time between two notifications about one container. ex. 60.'],
   ],
 ];

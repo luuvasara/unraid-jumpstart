@@ -21,7 +21,7 @@ function start(): int {
   return 0;
 }
 function js_control_ready(): bool { return file_exists(js_run('control.sock')); }
-function stop(): int {
+function stop(bool $again = false): int {
   if (js_running() === false) { echo "Jump Start is not running.\n"; return 0; }
   /* it finishes a restart in progress first, so that no container stays stopped */
   js_control('stop', 30);
@@ -32,17 +32,20 @@ function stop(): int {
     if (in_array(js_p('/usr/local/sbin/jumpstartd'), $args, true)) posix_kill($pid, SIGKILL);
     if (!wait_for(fn() => js_running() === false, 5)) { fwrite(STDERR, "Jump Start could not be stopped.\n"); return 1; }
     echo "Jump Start was ended while a restart was in progress.\n";
-    not_started();
+    not_started($again);
     return 0;
   }
   echo "Jump Start is stopped.\n";
-  not_started();
+  not_started($again);
   return 0;
 }
 /* Containers that were stopped for a restart and do not run again yet */
-function not_started(): void {
+function not_started(bool $again): void {
   $names = implode(', ', array_map(fn($j) => js_text((string)($j['name'] ?? '')), js_read_json(js_run('pending.json')) ?? []));
-  if ($names !== '') echo "Stopped for a restart and perhaps not started again: $names. Jump Start starts them when it runs again. When you remove the plugin, start them on the Docker page.\n";
+  if ($names === '') return;
+  $text = "Stopped for a restart and perhaps not started again: $names. Jump Start starts them when it runs again. When you remove the plugin, start them on the Docker page.";
+  echo "$text\n";
+  if (!$again) js_notify('Docker', 'Containers are stopped', $text);
 }
 function call(string $command, float $wait): int {
   if (js_running() === false) { echo "Jump Start is not running.\n"; return 0; }
@@ -55,7 +58,7 @@ function call(string $command, float $wait): int {
 switch ($argv[1] ?? '') {
   case 'start': exit(start());
   case 'stop': exit(stop());
-  case 'restart': exit(stop() ?: start());
+  case 'restart': exit(stop(true) ?: start());
   case 'status': $r = js_running(); echo $r === null ? "Not known whether Jump Start runs.\n" : ($r ? "Jump Start is running.\n" : "Jump Start is not running.\n"); exit($r ? 0 : 3);
   case 'reload': exit(call('reload', 10));
   case 'resume': exit(call('resume', 10));

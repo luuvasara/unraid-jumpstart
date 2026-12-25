@@ -11,17 +11,22 @@
  * backup, an update) wants this container stopped. It then stays stopped.
  *
  * Only RAM is written (/var/run/unraid-jumpstart): state.json for the page, pending.json with what was stopped here and
- * still has to start, so that a new daemon finishes it. */
+ * still has to start, so that a new daemon finishes it. A container Docker reported as "could not be stopped" can still
+ * end later because of that stop, so it is kept there too, until it ends or gets a new start time. */
 require_once (getenv('JS_ROOT') ?: '') . '/usr/local/emhttp/plugins/unraid-jumpstart/include/jumpstart.php';
 
 const STABLE  = 1800;  // quiet time after which a parent counts as stable again, and the longest wait between tries
 const RESTARTS_TELL = 6;  // starts of a parent, each within STABLE of the one before, after which one notice is sent
+const SETTLE  = 300;   // longest time a parent that keeps restarting must run before its children are restarted (STAY_UP can be longer)
 const JOBS    = 6;     // restarts at the same time; one that takes longer than 30 s no longer counts
 const TRIES_TELL = 5;  // failed starts after which one notice is sent
+const LATE    = 120;   // Docker has not answered a call this long after the stop time: one notice
 const STOP_SIGNALS = ['HUP'=>1,'INT'=>2,'QUIT'=>3,'KILL'=>9,'USR1'=>10,'USR2'=>12,'TERM'=>15,'WINCH'=>28,'PWR'=>30];
 
 /* Seconds that only go forward. JS_SPEED makes the time run faster in tests. */
 function now(): float { static $speed = null; $speed ??= max(1, (int)(getenv('JS_SPEED') ?: 1)); return hrtime(true) / 1e9 * $speed; }
+/* Time of day in seconds, for what must outlive this process */
+function clock(): int { static $t = null; if ((getenv('JS_SPEED') ?: '1') === '1') return time(); $t ??= [time(), now()]; return (int)($t[0] + now() - $t[1]); }
 function backoff(int $n, int $first = 10): int { return $n >= 5 ? STABLE : min(STABLE, $first * 2 ** $n); }
 function note(string $text): void { syslog(LOG_NOTICE, $text); }
 
@@ -34,7 +39,8 @@ final class JumpStart {
   private string $buffer = '';
   private float $connectAt = 0;
   private int $pause = 1;
-  private int $lastNano = 0;        // time of the newest event
+  private int $since = 0;           // where to read on after the connection ended (nanoseconds)
+  private array $seen = [];         // the last events, because reading on starts a little earlier
   private ?float $lookAt = 0;       // when to look next; null = only after an event
   private int $silent = 0;          // looks in a row that Docker did not answer
   private bool $toldSilent = false;
@@ -47,13 +53,15 @@ final class JumpStart {
   private array $ours = [];         // ID => true: its newest start was ours
   private array $done = [];         // ID of a parent => names of the containers reconnected since the last notice
   private int $unsure = 0;          // looks in a row that left something unknown
+  private bool $unknown = false;    // this look did
   private array $stopping = [];     // ID => time: someone else sent it a stop signal
   private array $tried = [];        // child ID => ['key' start of the parent, 'n' restarts for it, 'at' time of the last]
-  private array $sick = [];         // ID => ['since', 'told', 'gaveUp']
+  private array $sick = [];         // ID => ['since', 'told', 'gaveUp', 'fails' failed restarts, 'failedAt']
   private array $told = [];         // key => time of a notice that is not repeated
   private array $restarts = [];     // ID => clock times of restarts because of its health
+  private array $row = [];          // ID => restarts because of its health since it was last healthy
   private array $jobs = [];         // ID => restart in progress
-  private array $left = [];         // ID => stopped here and not running since: start it again
+  private array $left = [];         // ID => a stop was sent and it did not start since: start it once it is stopped
   private array $wait = [];         // name => why nothing is done yet
   private array $last = [];         // name => last action
   private array $history = [];
@@ -65,16 +73,18 @@ final class JumpStart {
     $this->last = (array)($d['state.json']['last'] ?? []);
     $this->history = array_slice((array)($d['state.json']['history'] ?? []), 0, JS_HISTORY);
     $this->restarts = array_filter((array)($d['state.json']['restarts'] ?? []), 'is_array');
+    $this->row = array_filter((array)($d['state.json']['row'] ?? []), 'is_int');
     $this->journal = $d['pending.json'];
     foreach ($d['pending.json'] as $id => $j) {
-      if (!is_array($j) || !isset($j['name'], $j['kind'], $j['parent'], $j['why'], $j['began'], $j['timeout'])) continue;
+      if (!is_array($j) || !isset($j['name'], $j['kind'], $j['parent'], $j['why'], $j['began'], $j['timeout'], $j['signal'])) continue;
       note("{$j['name']}: finishing a restart that an earlier run began");
+      if (($j['phase'] ?? 'stop') !== 'stop') { $this->leave($id, $j, -INF); continue; }
       /* count the stop signals since that time again: Docker still has the events */
       $this->jobs[$id] = ['phase' => 'stop', 'sock' => null, 'buf' => '', 'sent' => now() - (time() - $j['began']), 'kills' => 0, 'recovered' => true,
         'until' => now() + max(0, $j['timeout'] - (time() - $j['began'])) + 5] + $j;
       $since = min($since ?? PHP_INT_MAX, (int)$j['began']);
     }
-    if (isset($since)) $this->lastNano = $since * 1000000000 - 1;
+    if (isset($since)) $this->since = $since * 1000000000 - 1;
     $this->reload();
     @unlink(js_run('control.sock'));
     $mask = umask(0177);
@@ -90,7 +100,7 @@ final class JumpStart {
     /* another choice for a container is a new beginning for it */
     foreach ($this->sick as $id => $s) {
       $name = $this->list[$id]['Name'] ?? '';
-      if (($old[$name] ?? null) !== ($this->cts[$name] ?? null)) unset($this->sick[$id]['told'], $this->sick[$id]['gaveUp'], $this->restarts[$id], $this->told["sick $name"]);
+      if (($old[$name] ?? null) !== ($this->cts[$name] ?? null)) unset($this->sick[$id]['told'], $this->sick[$id]['gaveUp'], $this->restarts[$id], $this->row[$id], $this->told["sick $name"]);
     }
     $this->lookSoon(0);
   }
@@ -116,6 +126,7 @@ final class JumpStart {
       foreach ($this->jobs as $id => $j) {
         if ($j['sock']) $read["job $id"] = $j['sock'];
         if ($j['until'] !== null && $this->events) $next[] = $j['until'];
+        if ($j['sock'] && empty($j['late'])) $next[] = $this->lateAt($j);
       }
       if ($this->done) $next[] = $this->tellDone();
       $none = null;
@@ -140,7 +151,7 @@ final class JumpStart {
       case 'reload': $this->reload(); break;
       case 'resume': $this->holdUntil = 0; $this->connectAt = 0; $this->pause = 1; $this->lookSoon(0); break;
       case 'hold': $this->holdUntil = now() + 300; $this->clients[] = $c; return;
-      case 'stop': $this->ending = true; $this->clients[] = $c; return;
+      case 'stop': $this->lastTry(); $this->ending = true; $this->clients[] = $c; return;
       default: @fwrite($c, "unknown command\n"); fclose($c); return;
     }
     @fwrite($c, "ok\n");
@@ -154,7 +165,8 @@ final class JumpStart {
   /* ---------- events ---------- */
   private function connect(): void {
     $filter = json_encode(['type' => ['container'], 'event' => ['start', 'die', 'kill', 'pause', 'unpause', 'health_status', 'destroy', 'rename']]);
-    $since = $this->lastNano ? sprintf('%d.%09d', intdiv($this->lastNano, 1000000000), $this->lastNano % 1000000000) : (string)time();
+    $t = min($this->since, time() * 1000000000);   // the clock can have been set back
+    $since = $t ? sprintf('%d.%09d', intdiv($t, 1000000000), $t % 1000000000) : (string)time();
     $s = js_http_send('GET', "/events?since=$since&filters=" . rawurlencode($filter));
     $status = $s ? trim((string)fgets($s)) : 'no connection';
     if (strpos("$status ", ' 200 ') === false) {
@@ -193,17 +205,28 @@ final class JumpStart {
   }
   private function event(array $e): void {
     $nano = (int)($e['timeNano'] ?? 0);
-    if ($nano && $nano <= $this->lastNano) return;   // seen before the connection ended
-    if ($nano) $this->lastNano = $nano;
     $id = (string)($e['Actor']['ID'] ?? '');
     if ($id === '') return;
     $action = (string)($e['Action'] ?? '');
+    /* Times do not only go up: Docker can send two events in the other order, and the clock can be set back. So an event
+     * is old when this very one was here before, not when its time is. */
+    if ($nano) {
+      $key = "$nano $id $action";
+      if (isset($this->seen[$key])) return;
+      $this->seen[$key] = true;
+      if (count($this->seen) > 4000) $this->seen = array_slice($this->seen, 2000, null, true);
+      $this->since = $nano - 5000000000;
+    }
     $job = isset($this->jobs[$id]) ? $id : null;
     switch ($action) {
       case 'kill':
         $signal = (int)($e['Actor']['Attributes']['signal'] ?? 15);
         if ($job !== null && $this->jobs[$id]['phase'] === 'stop') $this->signalDuringJob($id, $signal);
-        elseif ($job === null) $this->stopping[$id] = now();
+        elseif ($job === null) {
+          $this->stopping[$id] = now();
+          /* our stop is over, so this is someone who wants it stopped */
+          if (isset($this->left[$id]) && $this->isStop($signal, $this->left[$id]['signal'])) { unset($this->left[$id]); note("{$this->nameOf($id)}: something else stops it, so it stays stopped"); }
+        }
         break;
       case 'start':
         unset($this->stopping[$id], $this->sick[$id]['since'], $this->sick[$id]['told']);
@@ -211,7 +234,7 @@ final class JumpStart {
         else {
           $this->starts[$id] = ['n' => ($this->starts[$id]['n'] ?? 0) + 1, 'at' => now()];
           /* someone started it: a new beginning */
-          unset($this->sick[$id], $this->left[$id]);
+          unset($this->sick[$id], $this->left[$id], $this->row[$id]);
           if ($job !== null && $this->jobs[$id]['phase'] !== 'restart') $this->dropJob($id, 'someone else started it');
         }
         break;
@@ -221,10 +244,10 @@ final class JumpStart {
         break;
       case 'destroy':
         if ($job !== null && $this->jobs[$id]['phase'] !== 'restart') $this->dropJob($id, 'it was removed');
-        unset($this->stopping[$id], $this->sick[$id], $this->left[$id], $this->tried[$id], $this->restarts[$id], $this->parents[$id], $this->starts[$id], $this->own[$id]);
+        unset($this->stopping[$id], $this->sick[$id], $this->left[$id], $this->tried[$id], $this->restarts[$id], $this->row[$id], $this->parents[$id], $this->starts[$id], $this->own[$id]);
         break;
       case 'health_status: healthy':
-        unset($this->sick[$id]);
+        unset($this->sick[$id], $this->row[$id]);
         break;
     }
     $this->lookSoon(0.5);   // several events often come together
@@ -232,13 +255,17 @@ final class JumpStart {
   /* Our own stop sends the stop signal once, and KILL once when the time is up. Anything more is someone else. */
   private function signalDuringJob(string $id, int $signal): void {
     $j = &$this->jobs[$id];
-    $name = strtoupper(preg_replace('/^SIG/i', '', $j['signal']));
-    $stop = ctype_digit($name) ? (int)$name : (STOP_SIGNALS[$name] ?? 15);
-    if ($signal === 9 && $stop !== 9) {
+    if ($signal === 9 && $this->signalNumber($j['signal']) !== 9) {
       if ($j['timeout'] < 0 || now() - $j['sent'] < $j['timeout'] - 1 || !empty($j['killed'])) $j['kills'] += 2;
       $j['killed'] = true;
-    } elseif ($signal === $stop || !in_array($signal, [1, 10, 12, 17, 18, 28], true)) $j['kills']++;
+    } elseif ($this->isStop($signal, $j['signal'])) $j['kills']++;
   }
+  private function signalNumber(string $name): int {
+    $name = strtoupper(preg_replace('/^SIG/i', '', $name));
+    return ctype_digit($name) ? (int)$name : (STOP_SIGNALS[$name] ?? 15);
+  }
+  /* HUP, USR1 and the like tell a program something; they are no stop unless the container uses them as one */
+  private function isStop(int $signal, string $own): bool { return $signal === $this->signalNumber($own) || !in_array($signal, [1, 10, 12, 17, 18, 28], true); }
 
   /* ---------- looking ---------- */
   private function look(): void {
@@ -251,12 +278,15 @@ final class JumpStart {
     $this->toldSilent = false;
     $this->list = $list;
     $this->wait = [];
+    $this->unknown = false;
     $this->track();
     $net = [];
     foreach ($list as $id => $c) $net[$id] = js_network($id, $list);
     $this->lostNetwork($net);
     $this->unhealthy($net);
     $this->startLeft($net);
+    $this->unsure = $this->unknown ? $this->unsure + 1 : 0;
+    if ($this->unsure) $this->lookSoon(backoff($this->unsure - 1, 5));
     $this->forget();
   }
   private function unanswered(): void {
@@ -287,7 +317,7 @@ final class JumpStart {
       $p['started'] = $c['StartedAt'];
       $p['at'] = $at;
       if (!$ours) $p['starts'] += $new['n'] ?? 1;
-      $p['need'] = $ours ? (int)$this->cfg['STAY_UP'] : max((int)$this->cfg['STAY_UP'], backoff($p['rounds'], (int)$this->cfg['STAY_UP']));
+      $p['need'] = $ours ? (int)$this->cfg['STAY_UP'] : max((int)$this->cfg['STAY_UP'], min(SETTLE, backoff($p['rounds'], (int)$this->cfg['STAY_UP'])));
       $p['used'] = $ours;   // "used": this start already made the next wait longer
       $this->parents[$id] = $p;
     }
@@ -295,7 +325,7 @@ final class JumpStart {
   }
   private function forget(): void {
     foreach ($this->stopping as $id => $t) if (!isset($this->list[$id]) || now() - $t >= $this->stopTime($this->list[$id])) unset($this->stopping[$id]);
-    foreach (['parents', 'tried', 'sick', 'restarts', 'ours'] as $k) foreach ($this->$k as $id => $_) if (!isset($this->list[$id])) unset($this->$k[$id]);
+    foreach (['parents', 'tried', 'sick', 'restarts', 'row', 'ours'] as $k) foreach ($this->$k as $id => $_) if (!isset($this->list[$id])) unset($this->$k[$id]);
     foreach ($this->own as $id => $_) if (!isset($this->jobs[$id])) unset($this->own[$id]);
     foreach ($this->told as $k => $t) if (now() - $t >= 86400) unset($this->told[$k]);
     if (count($this->last) > 500) $this->last = array_intersect_key($this->last, array_flip(array_column($this->list, 'Name')));
@@ -326,12 +356,13 @@ final class JumpStart {
     $d = @parse_ini_file(js_p('/boot/config/docker.cfg'));
     return is_numeric($d['DOCKER_TIMEOUT'] ?? null) ? (int)$d['DOCKER_TIMEOUT'] : 10;
   }
-  /* Appdata Backup writes the number of its process to this file. It stops and starts containers in its own order. */
+  /* Appdata Backup writes the number of its process to this file. It stops and starts containers in its own order.
+   * Anyone can create files in /tmp, so both the file and the process must belong to root. */
   private function backup(): bool {
     foreach (glob(js_p('/tmp/appdata.backup*/running')) ?: [] as $f) {
-      if (!is_file($f)) continue;
+      if (!is_file($f) || !js_ours($f) || !js_ours(dirname($f))) continue;
       $pid = (int)@file_get_contents($f, false, null, 0, 20);
-      if ($pid > 1 && strpos((string)@file_get_contents(js_p("/proc/$pid/cmdline"), false, null, 0, 4096), 'appdata.backup') !== false) return true;
+      if ($pid > 1 && js_ours(js_p("/proc/$pid")) && strpos((string)@file_get_contents(js_p("/proc/$pid/cmdline"), false, null, 0, 4096), 'appdata.backup') !== false) return true;
     }
     return false;
   }
@@ -343,12 +374,10 @@ final class JumpStart {
       $name = $this->list[$id]['Name'];
       if (in_array($n['state'], ['lost', 'waiting'], true) && isset($n['by'])) $by[$n['by']][$id] = $name;
       if ($n['state'] === 'waiting') $this->wait[$name] = 'Waiting until ' . $this->list[$n['by']]['Name'] . ' runs again.';
-      elseif ($n['state'] === 'unknown') $unsure = true;
+      elseif ($n['state'] === 'unknown') $this->unknown = true;
       elseif ($n['state'] === 'gone') $this->wait[$name] = $n['direct'] ? 'The container whose network it uses no longer exists under the ID that Docker stored. A restart does not help: on the Docker page open it with Edit and press Apply.' : 'Waiting for the containers between it and the network.';
       if ($n['state'] === 'ok' && isset($this->tried[$id])) unset($this->tried[$id]);
     }
-    $this->unsure = isset($unsure) ? $this->unsure + 1 : 0;
-    if ($this->unsure) $this->lookSoon(backoff($this->unsure - 1, 5));
     if (js_unraid_does_it()) {
       foreach ($net as $id => $n) if ($n['state'] === 'lost') $this->wait[$this->list[$id]['Name']] = 'Left to Unraid, which reconnects such containers itself.';
       return;
@@ -356,10 +385,14 @@ final class JumpStart {
     foreach ($by as $pid => $children) {
       $p = $this->list[$pid];
       $h = $this->parents[$pid] ?? null;
-      if ($h === null) { $this->lookSoon(5); continue; }
+      if ($h === null) { $this->unknown = true; continue; }
       if ($h['starts'] >= RESTARTS_TELL && !$h['told']) {
+        $does = ['restart' => [], 'notify' => [], 'off' => []];
+        foreach ($children as $name) $does[js_action('lost', $name, $this->cfg, $this->cts)][] = $name;
         $this->parents[$pid]['told'] = true;
-        $this->tell($p['Name'], "{$p['Name']} keeps restarting", "{$p['Name']} started {$h['starts']} times in a short time. These containers use its network and have no connection meanwhile: " . implode(', ', $children) . ". They are restarted once {$p['Name']} has been running for " . $this->span($h['need']) . ". The log of {$p['Name']} shows why it ends.");
+        if ($cut = array_merge($does['restart'], $does['notify'])) $this->tell($p['Name'], "{$p['Name']} keeps restarting", "{$p['Name']} started {$h['starts']} times in a short time. These containers use its network and have no connection meanwhile: " . implode(', ', $cut) . '.'
+          . ($does['restart'] ? ' Restarted once ' . $p['Name'] . ' has been running for ' . $this->span($h['need']) . ': ' . implode(', ', $does['restart']) . '.' : '')
+          . ($does['notify'] ? ' Not restarted, as chosen: ' . implode(', ', $does['notify']) . '.' : '') . " The log of {$p['Name']} shows why it ends.");
       }
       $start = [];
       $tell = [];
@@ -403,8 +436,9 @@ final class JumpStart {
     $after = 60 * (int)$this->cfg['UNHEALTHY_MINUTES'];
     $window = 60 * (int)$this->cfg['WINDOW_MINUTES'];
     foreach ($this->list as $id => $c) {
+      if ($c['Health'] === 'healthy') unset($this->row[$id]);
       if ($c['Health'] !== 'unhealthy' || !$c['Up'] || isset($this->jobs[$id])) continue;
-      if (!$c['Known']) { $this->lookSoon(5); continue; }
+      if (!$c['Known']) { $this->unknown = true; continue; }
       $name = $c['Name'];
       $action = js_action('unhealthy', $name, $this->cfg, $this->cts);
       if ($action === 'off') continue;
@@ -431,27 +465,31 @@ final class JumpStart {
         unset($s);
         continue;
       }
-      $clock = time();
+      $clock = clock();
+      $max = (int)$this->cfg['MAX_RESTARTS'];
       $this->restarts[$id] = array_values(array_filter($this->restarts[$id] ?? [], fn($t) => $t <= $clock && $clock - $t < $window));
-      if (!empty($s['gaveUp']) || count($this->restarts[$id]) >= (int)$this->cfg['MAX_RESTARTS']) {
-        $this->wait[$name] ??= "Unhealthy. Not restarted any more until it is healthy again or starts anew: the limit of {$this->cfg['MAX_RESTARTS']} restarts in " . $this->span($window) . ' is reached.';
-        $s['gaveUp'] = true;
+      /* The second count is for waits so long that the restarts never come together in one window */
+      $often = count($this->restarts[$id]) >= $max;
+      if (!empty($s['gaveUp']) || $often || ($this->row[$id] ?? 0) >= $max) {
+        $s['gaveUp'] ??= $often ? "$max restarts in " . $this->span($window) : "$max restarts in a row";
+        $this->wait[$name] ??= "Unhealthy. Not restarted any more until it is healthy again or starts anew: the limit of {$s['gaveUp']} is reached.";
         if (!isset($this->told["limit $name"]) || now() - $this->told["limit $name"] >= $window) {
           if (empty($s['told'])) {
             $this->told["limit $name"] = now();
-            $this->tell($name, "$name stays unhealthy", "$name was restarted {$this->cfg['MAX_RESTARTS']} times in " . $this->span($window) . " and is still unhealthy.$also It is not restarted any more until it is healthy again or starts anew. The log of $name shows why.");
-            $this->record($name, 'gave up', "Still unhealthy after {$this->cfg['MAX_RESTARTS']} restarts in " . $this->span($window) . '.');
+            $this->tell($name, "$name stays unhealthy", "$name is still unhealthy after {$s['gaveUp']}.$also It is not restarted any more until it is healthy again or starts anew. The log of $name shows why.");
+            $this->record($name, 'gave up', "Still unhealthy after {$s['gaveUp']}.");
           }
         }
         $s['told'] = true;
         unset($s);
         continue;
       }
+      $rest = !empty($s['fails']) ? $s['failedAt'] + backoff($s['fails'] - 1) - now() : 0;
       unset($s);
+      if ($rest > 0) { $this->wait[$name] ??= 'Unhealthy. Its last restart failed. It is tried again soon.'; $this->lookSoon($rest); continue; }
       $why = $this->notNow($id);
       if ($why !== '') { $this->wait[$name] = "Unhealthy. Not restarted yet: $why."; continue; }
-      $this->restarts[$id][] = $clock;
-      $this->begin($id, 'unhealthy', '', 'Its health check has been failing for ' . $this->span($after) . '. Restart ' . count($this->restarts[$id]) . " of at most {$this->cfg['MAX_RESTARTS']} in " . $this->span($window) . '.');
+      $this->begin($id, 'unhealthy', '', 'Its health check has been failing for ' . $this->span($after) . '. Restart ' . (max(count($this->restarts[$id]), $this->row[$id] ?? 0) + 1) . " of at most $max in " . $this->span($window) . '.');
     }
   }
   /* Does $id use the network of $top, directly or through others? */
@@ -465,7 +503,9 @@ final class JumpStart {
     return false;
   }
   private function sickParent(string $id, array $net): string {
-    if (isset($net[$id]['by']) && $net[$id]['state'] !== 'gone') return $this->list[$net[$id]['by']]['Name'];
+    $n = $net[$id];
+    /* cut off: only when it is going to be reconnected. A restart because of its health does that too. */
+    if ($n['state'] === 'waiting' || ($n['state'] === 'lost' && !js_unraid_does_it() && js_action('lost', $this->list[$id]['Name'], $this->cfg, $this->cts) === 'restart')) return $this->list[$n['by']]['Name'];
     $seen = [];
     for ($x = $id; !empty($this->list[$x]['ParentId']) && !isset($seen[$x]); ) {
       $seen[$x] = true;
@@ -481,11 +521,23 @@ final class JumpStart {
       if (isset($this->jobs[$id])) continue;
       $c = $this->list[$id] ?? null;
       if ($c === null) { unset($this->left[$id]); continue; }
-      if (!$c['Known']) { $this->lookSoon(5); continue; }
+      if (!$c['Known']) { $this->unknown = true; continue; }
+      if ($c['Running'] && $c['StartedAt'] === $l['started']) {
+        /* the stop has not worked yet, but still can. No longer when all is well again and its time is long over. */
+        $well = $l['kind'] === 'lost' ? in_array($net[$id]['state'], ['ok', 'own'], true) : $c['Health'] === 'healthy';
+        if ($well && now() - $l['since'] > max(600, $this->stopTime($c))) unset($this->left[$id]);
+        else $this->wait[$c['Name']] ??= 'It was told to stop for a restart and has not ended yet. It is started again when it ends.';
+        continue;
+      }
       /* running again, or stopped once more by someone after that */
       if ($c['Running'] || ($l['finished'] !== '' && $c['FinishedAt'] !== $l['finished'])) { unset($this->left[$id]); continue; }
-      $this->left[$id]['finished'] = $c['FinishedAt'];
-      if (js_action($l['kind'], $c['Name'], $this->cfg, $this->cts) !== 'restart') { unset($this->left[$id]); $this->record($c['Name'], 'left', 'It is stopped, and is no longer to be restarted, as chosen. Start it yourself.', false); continue; }
+      if ($l['finished'] === '') { $this->left[$id]['finished'] = $c['FinishedAt']; $this->pending(); }
+      if (js_action($l['kind'], $c['Name'], $this->cfg, $this->cts) !== 'restart') {
+        unset($this->left[$id]);
+        $this->tell($c['Name'], "{$c['Name']} is stopped", "Jump Start stopped {$c['Name']} to restart it and could not start it again. By your new choice it is no longer restarted, so start it yourself on the Docker page.");
+        $this->record($c['Name'], 'left', 'It is stopped, and is no longer to be restarted, as chosen. Start it yourself.', false);
+        continue;
+      }
       $p = $c['ParentId'];
       if ($p === null) {
         unset($this->left[$id]);
@@ -495,17 +547,32 @@ final class JumpStart {
       }
       if ($p !== '' && (!$this->list[$p]['Up'] || $this->list[$p]['Paused'] || !in_array($this->list[$p]['Health'], ['none', 'healthy'], true))) { $this->wait[$c['Name']] = "Stopped by Jump Start for a restart. It starts when {$this->list[$p]['Name']} is ready."; continue; }
       $rest = $l['at'] + backoff($l['n']) - now();
-      if ($rest > 0) { $this->wait[$c['Name']] = 'Its last start failed. It is started again soon.'; $this->lookSoon($rest); continue; }
+      if ($rest > 0) { $this->wait[$c['Name']] = 'Its last restart failed. It is started again soon.'; $this->lookSoon($rest); continue; }
       $why = $this->notNow($id);
       if ($why !== '') { $this->wait[$c['Name']] = "Not started yet: $why."; continue; }
       $this->jobs[$id] = $this->job($c, $l['kind'], (string)$p, $l['why']) + ['n' => $l['n'] + 1];
       $this->send($id, 'start');
     }
   }
+  /* A stop was sent to this container; start it when it is stopped and nobody else wants it stopped */
+  private function leave(string $id, array $j, float $at): void {
+    $this->left[$id] = array_intersect_key($j, array_flip(['name', 'kind', 'parent', 'why', 'timeout', 'signal'])) + ['started' => $j['started'] ?? '', 'finished' => $j['finished'] ?? '', 'n' => $j['n'] ?? 0, 'at' => $at, 'since' => now()];
+  }
+  /* This daemon ends for good: try each start once more now */
+  private function lastTry(): void {
+    if (!$this->left || !$this->events) return;
+    $list = js_load(array_merge(array_keys($this->left), array_keys($this->jobs)));
+    if ($list === null) return;
+    $this->list = $list;
+    foreach ($this->left as $id => $_) $this->left[$id]['at'] = -INF;
+    $net = [];
+    foreach ($list as $id => $c) $net[$id] = js_network($id, $list);
+    $this->startLeft($net);
+  }
 
   /* ---------- restarting ---------- */
   private function job(array $c, string $kind, string $parent, string $why): array {
-    return ['name' => $c['Name'], 'kind' => $kind, 'parent' => $parent, 'why' => $why, 'began' => time(), 'timeout' => $this->timeout($c), 'signal' => $c['StopSignal'] ?: 'TERM',
+    return ['name' => $c['Name'], 'kind' => $kind, 'parent' => $parent, 'why' => $why, 'began' => time(), 'timeout' => $this->timeout($c), 'signal' => $c['StopSignal'] ?: 'TERM', 'started' => $c['StartedAt'],
       'sock' => null, 'buf' => '', 'sent' => now(), 'until' => null, 'kills' => 0, 'phase' => ''];
   }
   private function begin(string $id, string $kind, string $parent, string $why): void {
@@ -522,12 +589,15 @@ final class JumpStart {
     $j['phase'] = $phase;
     $j['buf'] = '';
     $j['until'] = null;
+    $j['asked'] = now();
+    unset($j['late']);
     if ($phase === 'stop') { $j['sent'] = now(); $j['kills'] = 0; }
     $this->pending();   // before the call: it can be the last thing this process does
     if ($phase !== 'stop') { $this->own[$id] = true; $this->ours[$id] = true; }
     $j['sock'] = js_http_send('POST', "/containers/$id/$phase" . ($phase === 'start' ? '' : "?t={$j['timeout']}"));
     if ($j['sock']) stream_set_blocking($j['sock'], false); else $this->answer($id, 0, '');
   }
+  private function lateAt(array $j): float { return $j['asked'] + LATE + ($j['phase'] === 'start' ? 0 : ($j['timeout'] < 0 ? STABLE : $j['timeout'])); }
   private function readJob(string $id): void {
     if (!isset($this->jobs[$id]) || !$this->jobs[$id]['sock']) return;
     $s = $this->jobs[$id]['sock'];
@@ -556,6 +626,12 @@ final class JumpStart {
   /* The next step of a stop once its last event is there */
   private function step(string $id): void {
     $j = $this->jobs[$id] ?? null;
+    if ($j !== null && $j['sock'] && empty($j['late']) && now() >= $this->lateAt($j)) {
+      $this->jobs[$id]['late'] = true;
+      $what = $j['phase'] === 'start' ? 'start' : 'stop';
+      $this->tell($j['name'], "{$j['name']} does not $what", "Docker was told to $what {$j['name']} for a restart " . $this->span(now() - $j['asked']) . " ago and has not answered. Jump Start keeps waiting. Look at {$j['name']} on the Docker page, and in the system log for errors of Docker or of a drive. {$j['why']}");
+      $this->record($j['name'], 'failed', "Docker has not answered the request to $what it yet. Reason for the restart: {$j['why']}", false);
+    }
     if ($j === null || $j['phase'] !== 'stop' || $j['until'] === null || !$this->events) return;
     if (empty($j['died']) && now() < $j['until']) return;
     $this->readEvents();
@@ -565,14 +641,22 @@ final class JumpStart {
       $i = js_get("/containers/$id/json");
       if ($i === false) { $this->dropJob($id, 'it was removed'); return; }
       if ($i === null) { $this->failed($id, 'no answer from Docker'); return; }
-      if (!empty($i['State']['Running']) && !empty($j['recovered'])) { unset($this->jobs[$id]); $this->pending(); return; }   // it runs again already
+      if (!empty($i['State']['Running']) && !empty($j['recovered'])) {
+        unset($this->jobs[$id]);
+        if (($j['started'] ?? '') !== '' && ($i['State']['StartedAt'] ?? '') === $j['started']) { $this->leave($id, $j, -INF); $this->lookSoon(0); }   // else it runs again already
+        $this->pending();
+        return;
+      }
       if (!empty($i['State']['Running'])) { $this->failed($id, $j['refused'] ?? 'it did not stop'); return; }
     }
+    /* begun by an earlier run: a backup can have started since, or Docker can be about to stop */
+    if (!empty($j['recovered'])) { unset($this->jobs[$id]); $this->leave($id, $j, -INF); $this->pending(); $this->lookSoon(0); return; }
     $this->send($id, 'start');
   }
   private function finished(string $id): void {
     $j = $this->jobs[$id];
-    unset($this->jobs[$id], $this->left[$id]);
+    unset($this->jobs[$id], $this->left[$id], $this->sick[$id]['fails']);
+    if ($j['kind'] === 'unhealthy') { $this->restarts[$id][] = clock(); $this->row[$id] = ($this->row[$id] ?? 0) + 1; }
     $this->pending();
     $this->record($j['name'], 'restarted', $j['why']);
     note("{$j['name']} was restarted");
@@ -600,10 +684,11 @@ final class JumpStart {
     $j = $this->jobs[$id];
     unset($this->jobs[$id]);
     $n = $j['n'] ?? 0;
+    if ($j['kind'] === 'unhealthy') { $this->sick[$id]['fails'] = ($this->sick[$id]['fails'] ?? 0) + 1; $this->sick[$id]['failedAt'] = now(); }
     note("{$j['name']} was not restarted: $why");
     $this->record($j['name'], 'failed', "$why. Reason for the restart: {$j['why']}", false);
-    $this->left[$id] = ['name' => $j['name'], 'kind' => $j['kind'], 'why' => $j['why'], 'finished' => '', 'n' => $n, 'at' => now()];
-    if (max($n, $this->tried[$id]['n'] ?? 0) >= TRIES_TELL && !isset($this->told["left $id"])) {
+    $this->leave($id, $j, now());
+    if (max($n, $this->tried[$id]['n'] ?? 0, ($this->sick[$id]['fails'] ?? 1) - 1) >= TRIES_TELL && !isset($this->told["left $id"])) {
       $this->told["left $id"] = now();
       $this->tell($j['name'], "{$j['name']} could not be restarted", "{$j['why']} Docker says: $why. This is tried again every 30 minutes.");
     }
@@ -638,17 +723,14 @@ final class JumpStart {
   }
   private function tell(string $about, string $subject, string $text, string $level = 'warning'): void {
     if ($level !== 'normal') note($text);
-    /* in the background: a mail program can take long */
-    $p = @proc_open(['setsid', '-f', js_p('/usr/local/emhttp/webGui/scripts/notify'), '-e', "Jump Start - $about", '-s', js_text($subject), '-d', js_text($text, 900), '-i', $level, '-l', '/Settings/JumpStart'],
-      [['file', '/dev/null', 'r'], ['file', '/dev/null', 'w'], ['file', '/dev/null', 'w']], $pipes);
-    if (!is_resource($p) || proc_close($p) !== 0) note("a notification could not be sent: $subject");
+    if (!js_notify($about, $subject, $text, $level)) note("a notification could not be sent: $subject");
   }
 
   /* ---------- files in RAM ---------- */
   private function pending(): void {
     $keep = [];
-    foreach ($this->jobs as $id => $j) $keep[$id] = array_intersect_key($j, array_flip(['name', 'kind', 'parent', 'why', 'began', 'timeout', 'signal', 'n']));
-    foreach ($this->left as $id => $l) $keep[$id] ??= ['name' => $l['name'], 'kind' => $l['kind'], 'parent' => '', 'why' => $l['why'], 'began' => time(), 'timeout' => 0, 'signal' => 'TERM', 'n' => $l['n']];
+    foreach ($this->jobs as $id => $j) $keep[$id] = array_intersect_key($j, array_flip(['name', 'kind', 'parent', 'why', 'began', 'timeout', 'signal', 'started', 'n', 'phase']));
+    foreach ($this->left as $id => $l) $keep[$id] ??= ['began' => time(), 'phase' => 'left'] + array_diff_key($l, ['at' => 0, 'since' => 0]);
     if ($keep) js_write_json(js_run('pending.json'), $keep); else @unlink(js_run('pending.json'));
     $this->journal = $keep;
   }
@@ -657,7 +739,7 @@ final class JumpStart {
     if (array_diff_key($this->journal, $this->jobs + $this->left)) $this->pending();
     $jobs = [];
     foreach ($this->jobs as $j) $jobs[$j['name']] = $j['phase'] === 'stop' ? 'Stopping it for a restart.' : ($j['phase'] === 'start' ? 'Starting it.' : 'Restarting it.');
-    $d = ['docker' => (bool)$this->events, 'answers' => $this->silent === 0, 'problem' => $this->problem, 'unraid' => js_unraid_does_it(), 'wait' => $jobs + $this->wait, 'last' => $this->last, 'restarts' => $this->restarts, 'history' => $this->history];
+    $d = ['docker' => (bool)$this->events, 'answers' => $this->silent === 0, 'problem' => $this->problem, 'unraid' => js_unraid_does_it(), 'wait' => $jobs + $this->wait, 'last' => $this->last, 'restarts' => $this->restarts, 'row' => $this->row, 'history' => $this->history];
     $text = md5((string)json_encode($d, JSON_INVALID_UTF8_SUBSTITUTE));
     if ($text === $this->written) return;
     if (js_write_json(js_run('state.json'), $d)) $this->written = $text;

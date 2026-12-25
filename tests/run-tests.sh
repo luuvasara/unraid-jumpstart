@@ -9,13 +9,19 @@ for t in unit pages-test; do
   if [ -s "$HERE/tests/.work/$t.err" ]; then echo "FAIL $t.php wrote to stderr:"; head -5 "$HERE/tests/.work/$t.err"; fail=1; fi
 done
 if node -e 'require("jsdom")' 2>/dev/null; then node "$HERE/tests/dom-test.js" || fail=1; else echo "SKIP dom-test.js: jsdom not installed here, run it in an image that has it"; fi
-timeout 300 node "$HERE/tests/daemon-test.js" || fail=1
+# two parts at the same time
+timeout 400 node "$HERE/tests/daemon-test.js" edge >"$HERE/tests/.work/edge.txt" 2>&1 & EDGE=$!
+timeout 400 node "$HERE/tests/daemon-test.js" main || fail=1
+wait "$EDGE" || fail=1
+cat "$HERE/tests/.work/edge.txt"
 # the build refuses test data
 D=$HERE/src/usr/local/emhttp/plugins/unraid-jumpstart/data/test-data.json
 trap 'rm -f "$D"' EXIT
 echo '"TEST DATA"' >"$D"
 if "$HERE/build.sh" >/dev/null 2>&1; then echo "FAIL the build took test data"; fail=1; else echo "ok   the build refuses test data"; fi
 rm -f "$D"
+# the running version goes on until the new package is there
+if php "$HERE/tests/plg-test.php"; then :; else fail=1; fi
 if grep -q 'jumpstart stop' "$HERE/unraid-jumpstart.plg" && [ -s "$HERE/src/usr/local/emhttp/plugins/unraid-jumpstart/images/jumpstart.png" ]; then echo "ok   .plg stops the daemon, icon present"; else echo "FAIL .plg or icon"; fail=1; fi
 [ $fail = 0 ] && echo "ALL PASSED" || echo "FAILED"
 exit $fail

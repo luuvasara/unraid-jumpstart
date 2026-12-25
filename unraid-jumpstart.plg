@@ -2,7 +2,7 @@
 <!DOCTYPE PLUGIN [
   <!ENTITY name      "unraid-jumpstart">
   <!ENTITY author    "luuvasara">
-  <!ENTITY version   "2026.12.25b">
+  <!ENTITY version   "2026.12.25c">
   <!ENTITY gitURL    "https://raw.githubusercontent.com/luuvasara/unraid-jumpstart/main">
   <!ENTITY pluginURL "&gitURL;/&name;.plg">
   <!ENTITY pkg       "&name;-&version;-x86_64-1.txz">
@@ -17,6 +17,16 @@
         launch="Settings/JumpStart" pluginURL="&pluginURL;" support="https://github.com/luuvasara/unraid-jumpstart/issues">
 
 <CHANGES>
+###2026.12.25c
+- A container that stops late, after Docker already reported that it could not be stopped, is started again.
+- An unhealthy container is also given up after the set number of restarts in a row, however far apart they are.
+- Containers of a parent that restarts every half hour or so are reconnected after 5 minutes at the latest, not after 30.
+- Repairs go on when the clock of the server is set back, and a container you stop at that very moment stays stopped.
+- You are told when Docker does not answer a stop or a start, and when a container is left stopped because you changed its setting or stopped Jump Start.
+- A failed download of an update leaves the installed version running.
+- A settings file that can't be read is kept as a copy, and only Apply on the Settings tab writes a new one.
+- Smaller fixes: names of containers that use links, containers without a stop timeout, and failed restarts no longer count as restarts.
+
 ###2026.12.25b
 - The settings have a tab of their own, and each tab saves only what it shows.
 - Shorter texts on all tabs, and a description on the Plugins page.
@@ -28,8 +38,8 @@
 - History tab: what was done, when and why. Timeline tab: why Docker does not do this itself, with sources.
 </CHANGES>
 
-<!-- Pre-install: note what this run is for the message at the end, stop a running daemon (it finishes a restart in
-     progress first), drop older packages. -->
+<!-- Pre-install: note what this run is for the message at the end. The running version is not touched yet: when the
+     download fails, the installer ends there and that version goes on. -->
 <FILE Run="/bin/bash">
 <INLINE>
 mkdir -p /boot/config/plugins/&name; /var/run/&name;
@@ -41,25 +51,31 @@ if [ -n "$OLD" ]; then echo "update $OLD"
 elif [ -e /boot/config/plugins/&name;.plg ]; then echo boot
 else echo fresh
 fi &gt;/var/run/&name;/install-from
-if [ -x /usr/local/bin/jumpstart ]; then
-  /usr/local/bin/jumpstart stop
-fi
-for f in /boot/config/plugins/&name;/&name;-*-x86_64-1.txz; do
-  case $f in */&name;-&version;-x86_64-1.txz) ;; *) if [ -f "$f" ]; then rm -f "$f"; fi ;; esac
-done
 exit 0
 </INLINE>
 </FILE>
 
-<!-- The package. -->
-<FILE Name="/boot/config/plugins/&name;/&pkg;" Run="upgradepkg --install-new --reinstall">
+<!-- The package: only downloaded and checked here. -->
+<FILE Name="/boot/config/plugins/&name;/&pkg;">
 <URL>&pkgURL;</URL>
 <MD5>&md5;</MD5>
 </FILE>
 
-<!-- Post-install, also at every boot. At boot Docker is not up yet; the daemon waits for it. -->
+<!-- Install, also at every boot: stop a running daemon (it finishes a restart in progress first), install, then drop
+     older packages. At boot Docker is not up yet; the daemon waits for it. -->
 <FILE Run="/bin/bash">
 <INLINE>
+if [ -x /usr/local/bin/jumpstart ]; then
+  /usr/local/bin/jumpstart stop
+fi
+if ! upgradepkg --install-new --reinstall /boot/config/plugins/&name;/&pkg;; then
+  echo "The package could not be installed."
+  if [ -x /usr/local/bin/jumpstart ]; then /usr/local/bin/jumpstart start; fi
+  exit 1
+fi
+for f in /boot/config/plugins/&name;/&name;-*-x86_64-1.txz; do
+  case $f in */&name;-&version;-x86_64-1.txz) ;; *) if [ -f "$f" ]; then rm -f "$f"; fi ;; esac
+done
 /usr/local/bin/jumpstart start
 MODE=; OLD=
 read -r MODE OLD 2&gt;/dev/null &lt;/var/run/&name;/install-from
@@ -78,7 +94,7 @@ fi
 removepkg &name;-&version;-x86_64-1 &gt;/dev/null 2&gt;&amp;1
 rm -rf /usr/local/emhttp/plugins/&name; /var/run/&name;
 rm -f /boot/config/plugins/&name;/&name;-*-x86_64-1.txz
-echo "Jump Start removed. No container was changed. The settings are kept in /boot/config/plugins/&name;/ (delete that folder to forget them)."
+echo "Jump Start removed. The settings are kept in /boot/config/plugins/&name;/ (delete that folder to forget them)."
 </INLINE>
 </FILE>
 

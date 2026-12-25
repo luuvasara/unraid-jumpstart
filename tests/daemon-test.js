@@ -1,13 +1,15 @@
 /* The real daemon and command against a stand-in for Docker: an HTTP server on a socket in a fake root, with containers,
- * network namespaces (links in a fake /proc) and events. JS_SPEED=20 makes the daemon's time run 20 times as fast.
+ * network namespaces (links in a fake /proc) and events. JS_SPEED makes the daemon's time run faster.
+ * Two parts, which can run at the same time: "main" (20 times as fast) and "edge" (100 times), for what takes hours.
  * What Docker itself does (which events a stop sends, and when) was taken from a real one. */
 'use strict';
 const fs = require('fs'), path = require('path'), http = require('http'), { spawnSync, execFileSync } = require('child_process');
-const HERE = path.join(__dirname, '..'), REAL = path.join(HERE, 'tests/.work/daemon-root');
+const PART = process.argv[2] === 'edge' ? 'edge' : 'main';
+const HERE = path.join(__dirname, '..'), REAL = path.join(HERE, 'tests/.work/daemon-root-' + PART);
 /* the path of a socket can have 107 characters, so the root is reached through a short link */
 const TMP = fs.mkdtempSync(path.join(require('os').tmpdir(), 'js-')), R = path.join(TMP, 'r');
 fs.symlinkSync(REAL, R);
-const SPEED = 20, RUN = path.join(R, 'var/run/unraid-jumpstart'), CLI = path.join(R, 'usr/local/bin/jumpstart');
+const SPEED = PART === 'edge' ? 100 : 20, RUN = path.join(R, 'var/run/unraid-jumpstart'), CLI = path.join(R, 'usr/local/bin/jumpstart');
 /* a run that broke off leaves its daemon behind */
 function stopOld() { try { const p = Number(fs.readFileSync(RUN + '/lock', 'utf8')); if (fs.readFileSync(`/proc/${p}/cmdline`, 'utf8').includes('/usr/local/sbin/jumpstartd')) process.kill(p, 'SIGKILL'); } catch (e) { /* none */ } }
 stopOld();
@@ -54,12 +56,14 @@ function answer(q, r) {
   if (dead) return send(500, { message: 'out of order' });
   if (p === '/events') { r.writeHead(200); r.flushHeaders(); streams.push(r); r.on('close', () => { streams = streams.filter(s => s !== r); }); return undefined; }
   calls.push('list');
-  if (p === '/containers/json') return send(200, Object.values(C).map(c => ({ Id: c.id, Names: ['/' + c.name], State: c.paused ? 'paused' : (c.running ? 'running' : 'exited'), Status: c.running ? 'Up 5 minutes' + (c.paused ? ' (Paused)' : ({ none: '', starting: ' (health: starting)' }[c.health] ?? ` (${c.health})`)) : 'Exited (0)', HostConfig: { NetworkMode: c.parent ? 'container:' + id(c.parent) : 'bridge' } })));
+  if (p === '/containers/json') return send(200, Object.values(C).map(c => ({ Id: c.id, Names: c.links ? [...c.links, '/' + c.name] : ['/' + c.name], State: c.paused ? 'paused' : (c.running ? 'running' : 'exited'), Status: c.running ? 'Up 5 minutes' + (c.paused ? ' (Paused)' : ({ none: '', starting: ' (health: starting)' }[c.health] ?? ` (${c.health})`)) : 'Exited (0)', HostConfig: { NetworkMode: c.parent ? 'container:' + id(c.parent) : 'bridge' } })));
   calls.pop();
   const m = p.match(/^\/containers\/([0-9a-f]+)\/(json|stop|start|restart)$/), c = m && C[m[1]];
   if (!c) return send(404, { message: 'No such container' });
   if (m[2] === 'json') return c.mute ? send(500, { message: 'no' }) : send(200, { Id: c.id, Name: '/' + c.name, State: stateOf(c), HostConfig: { NetworkMode: c.parent ? 'container:' + id(c.parent) : 'bridge', AutoRemove: c.autoRemove }, Config: { StopTimeout: c.timeout } });
   calls.push(m[2] + ':' + c.name);
+  if (m[2] === 'stop' && c.hangs) return undefined;   // no answer, ever
+  if (m[2] === 'stop' && c.stuck) { signal(c.name, 15); setTimeout(() => send(500, { message: 'tried to kill container, but did not receive an exit event' }), 50); const was = c.pid; setTimeout(() => { if (c.pid === was) end(c.name); }, c.stuck); return undefined; }
   if (m[2] === 'stop') { if (!c.running) return send(304); signal(c.name, 15); setTimeout(() => { if (c.running) end(c.name); send(204); }, c.slow); return undefined; }
   if (m[2] === 'restart') { signal(c.name, 15); end(c.name); start(c.name); return send(204); }
   if (c.running) return send(304);
@@ -81,8 +85,79 @@ async function scene(name, s = {}, c = {}) {
 }
 const quiet = s => sleep(s * 1000 / SPEED);   // seconds of the daemon's time
 
+const kill9 = () => process.kill(Number(fs.readFileSync(RUN + '/lock', 'utf8')), 'SIGKILL');
+const pair = (o = {}) => { add('vpn'); start('vpn', false); add('a', Object.assign({ parent: 'vpn' }, o)); start('a', false); };
+const joined = c => at(c).running && at(c).ns === at('vpn').ns;
+function finish() { console.log(`${PART}: ${n} checks, ${fail} failed`); process.exit(fail ? 1 : 0); }
+
+async function edge() {
+  let o;
+  await scene('unhealthy for good, restarts too far apart for the window', { UNHEALTHY_MINUTES: '6', WINDOW_MINUTES: '10', MAX_RESTARTS: '3', REPAIR_NOTICE: 'no' }, { a: { unhealthy: 'restart' } });
+  add('a', { health: 'unhealthy' }); start('a', false); await cli('start'); await until(() => /a stays unhealthy.*3 restarts in a row/.test(notes()), 'gives up after three in a row', 25000); await quiet(1500);
+  ok(did('stop', 'a') === 3 && notes().split('stays unhealthy').length === 2, 'three restarts, one notice'); await cli('stop'); await cli('start'); await quiet(900); ok(did('stop', 'a') === 3, 'also after the daemon started again');
+  again('a'); await until(() => did('stop', 'a') === 4, 'started by someone else: counted anew', 12000);
+
+  await scene('restarts that fail are no restarts', { UNHEALTHY_MINUTES: '1', REPAIR_NOTICE: 'no' }, { a: { unhealthy: 'restart' } });
+  add('a', { health: 'unhealthy', startFails: 4 }); start('a', false); await cli('start'); await until(() => did('start', 'a') === 5, 'the fifth start works', 15000); await until(() => state().row && Object.values(state().row)[0] === 1, 'counted as one');
+
+  for (const back of [0n, 3600n]) {
+    await scene(`the clock is set back by ${back} s`); pair(); await cli('start'); again('vpn'); await until(() => did('start', 'a') === 1, 'first repair'); await quiet(90);
+    nano -= back * 1000000000n; again('vpn'); await quiet(300); ok(did('start', 'a') === 2 && joined('a'), 'the second one too'); nano += back * 1000000000n;
+  }
+  for (const old of [0n, 5000n]) {
+    await scene('the user stops it during its restart' + (old ? ', the events come in another order' : '')); pair({ slow: 600 }); await cli('start'); await quiet(5); again('vpn');
+    await until(() => did('stop', 'a') === 1, 'the restart begins'); await sleep(100); nano -= old; signal('a', 15); nano += old;
+    await until(() => !at('a').running, 'it ended'); await quiet(90); ok(did('start', 'a') === 0, 'it stays stopped');
+  }
+
+  await scene('Docker reports a failed stop, the container ends later'); pair({ stuck: 1200 }); await cli('start'); again('vpn');
+  await until(() => did('stop', 'a') === 1, 'the restart begins'); await until(() => !at('a').running, 'it ended'); at('a').stuck = 0; await until(() => joined('a'), 'it is started');
+  await scene('the same, and someone else stops it meanwhile'); pair({ stuck: 9e6 }); await cli('start'); again('vpn');
+  await until(() => state().last.a && !state().last.a.ok, 'the stop failed'); signal('a', 15); await quiet(3); end('a'); await quiet(300); ok(did('start', 'a') === 0, 'it stays stopped');
+
+  await scene('a stop with a container left, and a choice that changes', { REPAIR_NOTICE: 'no' }); pair({ startFails: 99 }); await cli('start'); again('vpn'); await until(() => did('start', 'a') === 1, 'the start fails');
+  let before = did('start', 'a'); o = await cli('stop'); ok(did('start', 'a') === before + 1, 'the stop tries once more'); ok(/not started again: a\./.test(o.out) && /Containers are stopped.*: a\./.test(notes()), 'and says that it failed');
+  await cli('start'); before = did('start', 'a'); await until(() => did('start', 'a') > before, 'the next daemon tries too'); fs.rmSync(R + '/notes', { force: true }); settings({ LOST: 'notify' }); await cli('reload');
+  await until(() => /a is stopped/.test(notes()), 'only tell me: a notice names it');
+  await scene('the last try of a stop works', { REPAIR_NOTICE: 'no' }); pair({ startFails: 1 }); await cli('start'); again('vpn'); await until(() => did('start', 'a') === 1, 'the start fails'); o = await cli('stop'); ok(at('a').running && o.out === 'Jump Start is stopped.', 'it runs again: ' + o.out);
+
+  for (const lost of ['restart', 'off', 'notify']) {
+    await scene('cut off and unhealthy, setting ' + lost, { LOST: lost, UNHEALTHY_MINUTES: '1' }, { a: { unhealthy: 'restart' } }); pair({ health: 'healthy' }); add('b', { parent: 'vpn', health: 'healthy' }); start('b', false);
+    await cli('start'); await quiet(5); again('vpn'); await quiet(1); if (lost !== 'restart') { health('a', 'unhealthy'); health('b', 'unhealthy'); } await quiet(400);
+    ok(did('start', 'a') >= 1 && joined('a'), 'the one to be restarted is'); ok(lost === 'restart' ? joined('b') : did('stop', 'b') === 0 && /b is unhealthy/.test(notes()), 'the other is ' + (lost === 'restart' ? 'reconnected' : 'reported'));
+  }
+
+  for (const t of [200, -1]) {
+    await scene('killed during a stop, stop time ' + t); pair({ slow: 2500, timeout: t }); await cli('start'); again('vpn'); await until(() => did('stop', 'a') === 1, 'the restart begins'); await sleep(200); kill9(); await sleep(200); await cli('start');
+    await until(() => !at('a').running, 'it ended'); await until(() => joined('a'), 'the next daemon starts it');
+  }
+  await scene('the parent restarts every 8 minutes', { REPAIR_NOTICE: 'no' }); pair(); await cli('start'); await quiet(5);
+  for (let i = 0; i < 9; i++) { again('vpn'); await quiet(480); } ok(joined('a') && did('stop', 'a') === 9, 'connected again each time');
+  await scene('the parent keeps restarting, nothing is to be restarted', { LOST: 'off' }); pair(); await cli('start'); await quiet(5); for (let i = 0; i < 7; i++) { again('vpn'); await quiet(8); } await quiet(30); ok(!/keeps restarting/.test(notes()), 'no notice');
+  await scene('the same, one is only told about', { LOST: 'off' }, { a: { lost: 'notify' } }); pair(); await cli('start'); await quiet(5); for (let i = 0; i < 7; i++) { again('vpn'); await quiet(8); }
+  await until(() => /keeps restarting/.test(notes()), 'a notice'); ok(/Not restarted, as chosen: a\./.test(notes()) && !/Restarted once/.test(notes()), 'without a promise to restart it');
+
+  await scene('an unhealthy container can not be read'); add('m', { mute: true, health: 'unhealthy' }); start('m', false); await cli('start'); await quiet(600); calls = []; await quiet(600); ok(calls.length < 12, 'asked ever more rarely: ' + calls.length + ' times in 10 minutes');
+
+  const job = path.join(R, 'proc/77777'), mark = R + '/tmp/appdata.backup';
+  await scene('a new daemon and Appdata Backup', { REPAIR_NOTICE: 'no' }); pair({ startFails: 2 }); await cli('start'); again('vpn'); await until(() => did('start', 'a') === 1, 'the start fails'); await cli('stop'); ok(did('start', 'a') === 2, 'twice');
+  fs.mkdirSync(job, { recursive: true }); fs.writeFileSync(job + '/cmdline', 'php /usr/local/emhttp/plugins/appdata.backup/scripts/backup.php'); fs.mkdirSync(mark, { recursive: true }); fs.writeFileSync(mark + '/running', '77777');
+  await cli('start'); await quiet(60); ok(did('start', 'a') === 2 && /Backup/.test(state().wait.a), 'no start while the backup runs'); fs.rmSync(job, { recursive: true }); await until(() => joined('a'), 'and one after it', 12000);
+  if (process.getuid() === 0) {
+    fs.mkdirSync(job, { recursive: true }); fs.writeFileSync(job + '/cmdline', 'php /usr/local/emhttp/plugins/appdata.backup/scripts/backup.php'); fs.chownSync(mark + '/running', 65534, 65534);
+    await scene('a file of another user does not hold it off'); pair(); await cli('start'); again('vpn'); await until(() => joined('a'), 'repaired'); fs.rmSync(job, { recursive: true });
+  } else console.log('SKIP the owner of the backup file: needs root');
+  fs.rmSync(mark, { recursive: true, force: true });
+
+  await scene('Docker never answers a stop'); pair({ hangs: true }); add('b', { parent: 'vpn' }); start('b', false); await cli('start'); again('vpn'); await until(() => joined('b'), 'the others go on');
+  await until(() => /a does not stop/.test(notes()), 'one notice'); await quiet(900); ok(notes().split('does not stop').length === 2 && did('stop', 'a') === 1, 'only one, and no second stop'); kill9();
+  await scene('a container with links'); add('vpn'); start('vpn', false); add('db', { parent: 'vpn', links: ['/app/db'] }); start('db', false); await cli('start'); again('vpn'); await until(() => /db was reconnected/.test(notes()), 'its own name is used'); ok(!/app/.test(notes()), 'not that of the link');
+  await cli('stop'); await unlisten(); finish();
+}
+
 (async () => {
   await listen();
+  if (PART === 'edge') return edge();
   await scene('one parent, two children');
   add('vpn'); start('vpn', false); add('a', { parent: 'vpn' }); start('a', false); add('b', { parent: 'vpn' }); start('b', false); add('other'); start('other', false);
   let o = await cli('start'); ok(o.rc === 0 && o.out === 'Jump Start is running.', o.out);
@@ -193,6 +268,5 @@ const quiet = s => sleep(s * 1000 / SPEED);   // seconds of the daemon's time
   settings({}); await cli('reload'); await until(() => did('start', 'a') === 1, 'repaired and read again: restarts');
   await cli('stop'); ok((await cli('status')).rc === 3 && !fs.existsSync(RUN + '/control.sock'), 'stopped, nothing left');
   await unlisten();
-  console.log(`${n} checks, ${fail} failed`);
-  process.exit(fail ? 1 : 0);
+  finish();
 })();

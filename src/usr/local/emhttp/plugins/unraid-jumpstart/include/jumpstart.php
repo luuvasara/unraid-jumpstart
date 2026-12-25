@@ -62,7 +62,7 @@ function js_settings(): array {
   $d = js_read_json($file);
   if ($d === null) {
     $cfg['LOST'] = 'notify';
-    return [$cfg, [], "The settings file $file can't be read. Until the settings are saved again, Jump Start restarts nothing and only tells you."];
+    return [$cfg, [], "The settings file $file can't be read. Until then Jump Start restarts nothing and only tells you. Press Apply on the Settings tab to write it anew. The choices per container then start empty, and the old file is kept as settings.damaged.json."];
   }
   $bad = [];
   foreach ((array)($d['settings'] ?? []) as $k => $v) {
@@ -95,6 +95,11 @@ function js_settings_write(array $settings, array $containers): string {
     foreach ($c as $k => $v) if (!isset(JS_CHOICES[$k]) || !in_array($v, JS_CHOICES[$k], true)) $bad[] = "$name";
   }
   if ($bad) return 'Not valid: ' . implode(', ', array_slice(array_unique($bad), 0, 10)) . '. Nothing was saved.';
+  if (file_exists($file) && js_read_json($file) === null) {
+    /* the choices in it can't be kept, so this must not happen by the way */
+    if (array_diff_key(JS_SCHEMA, $settings)) return "The settings file can't be read, so nothing was saved. Press Apply on the Settings tab first: that writes the file anew.";
+    if (!@copy($file, "$dir/settings.damaged.json")) return "The settings file can't be read, and no copy of it could be kept. Nothing was saved.";
+  }
   [$cfg, $cts] = js_settings();
   $cfg = array_merge($cfg, $settings);
   foreach ($containers as $name => $c) {
@@ -107,6 +112,15 @@ function js_settings_write(array $settings, array $containers): string {
 function js_action(string $kind, string $name, array $cfg, array $cts): string {
   $own = $cts[$name][$kind] ?? '';
   return $own !== '' ? $own : $cfg[$kind === 'lost' ? 'LOST' : 'UNHEALTHY'];
+}
+
+/* Does this file belong to the user this runs as (root on a server)? */
+function js_ours(string $path): bool { return @fileowner($path) === posix_geteuid(); }
+function js_notify(string $about, string $subject, string $text, string $level = 'warning'): bool {
+  /* in the background: a mail program can take long */
+  $p = @proc_open(['setsid', '-f', js_p('/usr/local/emhttp/webGui/scripts/notify'), '-e', "Jump Start - $about", '-s', js_text($subject), '-d', js_text($text, 900), '-i', $level, '-l', '/Settings/JumpStart'],
+    [['file', '/dev/null', 'r'], ['file', '/dev/null', 'w'], ['file', '/dev/null', 'w']], $pipes);
+  return is_resource($p) && proc_close($p) === 0;
 }
 
 /* ---------- Docker ---------- */
@@ -160,11 +174,13 @@ function js_text(string $s, int $max = 300): string {
 /* ---------- containers ---------- */
 /* What the list of Docker says about a container */
 function js_short(array $c): array {
+  /* with --link there is an entry "/app/db" for each link too */
+  $own = array_values(array_filter((array)($c['Names'] ?? []), fn($n) => is_string($n) && strpos(ltrim($n, '/'), '/') === false));
   $mode = (string)($c['HostConfig']['NetworkMode'] ?? '');
   $status = (string)($c['Status'] ?? '');
   $state = (string)($c['State'] ?? '');
   return [
-    'Name' => ltrim((string)($c['Names'][0] ?? substr($c['Id'], 0, 12)), '/'),
+    'Name' => ltrim($own[0] ?? substr($c['Id'], 0, 12), '/'),
     'Mode' => $mode,
     'Parent' => strncmp($mode, 'container:', 10) === 0 ? substr($mode, 10) : '',
     'State' => $state,

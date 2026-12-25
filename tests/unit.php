@@ -29,6 +29,11 @@ foreach (['', '{"settings":'] as $broken) {
   [$cfg, , $p] = js_settings();
   ok($cfg['LOST'] === 'notify' && $p !== '', 'a settings file that can not be read restarts nothing');
 }
+file_put_contents(js_settings_file(), '{"settings":');
+ok(strpos(js_settings_write([], ['a' => ['lost' => 'off']]), 'so nothing was saved') !== false && file_get_contents(js_settings_file()) === '{"settings":', 'one choice is not saved over a file that can not be read');
+ok(js_settings_write(array_map(fn($d) => $d[0], JS_SCHEMA), []) === '' && js_settings()[2] === '' && file_get_contents(dirname(js_settings_file()) . '/settings.damaged.json') === '{"settings":', 'all settings are, and the old file is kept');
+$long = str_repeat('a', 64);
+ok(js_short(['Id' => $long, 'Names' => ['/app/db', '/zdb']])['Name'] === 'zdb' && js_short(['Id' => $long, 'Names' => ['/x']])['Name'] === 'x' && js_short(['Id' => $long])['Name'] === 'aaaaaaaaaaaa', 'a name, also with links and without any');
 unlink(js_settings_file());
 
 /* HTTP */
