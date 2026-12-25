@@ -327,6 +327,7 @@ final class JumpStart {
   /* Appdata Backup writes the number of its process to this file. It stops and starts containers in its own order. */
   private function backup(): bool {
     foreach (glob(js_p('/tmp/appdata.backup*/running')) ?: [] as $f) {
+      if (!is_file($f)) continue;
       $pid = (int)@file_get_contents($f, false, null, 0, 20);
       if ($pid > 1 && strpos((string)@file_get_contents(js_p("/proc/$pid/cmdline"), false, null, 0, 4096), 'appdata.backup') !== false) return true;
     }
@@ -399,6 +400,7 @@ final class JumpStart {
     $window = 60 * (int)$this->cfg['WINDOW_MINUTES'];
     foreach ($this->list as $id => $c) {
       if ($c['Health'] !== 'unhealthy' || !$c['Up'] || isset($this->jobs[$id])) continue;
+      if (!$c['Known']) { $this->lookSoon(5); continue; }
       $name = $c['Name'];
       $action = js_action('unhealthy', $name, $this->cfg, $this->cts);
       if ($action === 'off') continue;

@@ -3,14 +3,17 @@
  * What Docker itself does (which events a stop sends, and when) was taken from a real one. */
 'use strict';
 const fs = require('fs'), path = require('path'), http = require('http'), { spawnSync, execFileSync } = require('child_process');
-const HERE = path.join(__dirname, '..'), R = path.join(HERE, 'tests/.work/daemon-root');
+const HERE = path.join(__dirname, '..'), REAL = path.join(HERE, 'tests/.work/daemon-root');
+/* the path of a socket can have 107 characters, so the root is reached through a short link */
+const TMP = fs.mkdtempSync(path.join(require('os').tmpdir(), 'js-')), R = path.join(TMP, 'r');
+fs.symlinkSync(REAL, R);
 const SPEED = 20, RUN = path.join(R, 'var/run/unraid-jumpstart'), CLI = path.join(R, 'usr/local/bin/jumpstart');
 /* a run that broke off leaves its daemon behind */
-function stopOld() { try { const p = Number(fs.readFileSync(RUN + '/lock', 'utf8')); if (fs.readFileSync(`/proc/${p}/cmdline`, 'utf8').includes(R)) process.kill(p, 'SIGKILL'); } catch (e) { /* none */ } }
+function stopOld() { try { const p = Number(fs.readFileSync(RUN + '/lock', 'utf8')); if (fs.readFileSync(`/proc/${p}/cmdline`, 'utf8').includes('/usr/local/sbin/jumpstartd')) process.kill(p, 'SIGKILL'); } catch (e) { /* none */ } }
 stopOld();
-process.on('exit', stopOld);
-fs.rmSync(R, { recursive: true, force: true });
-fs.mkdirSync(R, { recursive: true });
+process.on('exit', () => { stopOld(); fs.rmSync(TMP, { recursive: true, force: true }); });
+fs.rmSync(REAL, { recursive: true, force: true });
+fs.mkdirSync(REAL, { recursive: true });
 execFileSync('cp', ['-a', path.join(HERE, 'src') + '/.', R]);
 for (const d of ['proc', 'var/run', 'tmp', 'boot/config/plugins/unraid-jumpstart', 'usr/local/emhttp/webGui/scripts']) fs.mkdirSync(path.join(R, d), { recursive: true });
 fs.writeFileSync(path.join(R, 'usr/local/emhttp/webGui/scripts/notify'), '#!/bin/bash\nprintf \'%s|\' "$@" >>"' + R + '/notes"; echo >>"' + R + '/notes"\n', { mode: 0o755 });

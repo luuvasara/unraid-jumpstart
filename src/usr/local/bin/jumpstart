@@ -31,7 +31,8 @@ function stop(): int {
     $args = $pid > 1 ? explode("\0", (string)@file_get_contents("/proc/$pid/cmdline")) : [];
     if (in_array(js_p('/usr/local/sbin/jumpstartd'), $args, true)) posix_kill($pid, SIGKILL);
     if (!wait_for(fn() => js_running() === false, 5)) { fwrite(STDERR, "Jump Start could not be stopped.\n"); return 1; }
-    echo "Jump Start was ended while a restart was in progress. It finishes it at its next start.\n";
+    $names = implode(', ', array_map(fn($j) => js_text((string)($j['name'] ?? '')), js_read_json(js_run('pending.json')) ?? []));
+    echo 'Jump Start was ended while a restart was in progress' . ($names !== '' ? ": $names" : '') . ". It finishes it at its next start. When you remove the plugin, check that these containers run.\n";
     return 0;
   }
   echo "Jump Start is stopped.\n";

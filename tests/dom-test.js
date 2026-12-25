@@ -18,6 +18,7 @@ data.rows = [row('<img src=x>', { shares: true, net: 'lost', network: 'Uses the 
 data.docker = true; data.running = true;
 d.getElementById('js-data').textContent = JSON.stringify(data);
 w.eval(js); w.eval(js);   // every tab includes it
+w.addEventListener('load', () => {
 const rows = d.querySelectorAll('#js-rows tr');
 ok(rows.length === 3 && d.querySelectorAll('#js-hist-rows tr').length === 2, 'containers and history, once');
 ok(d.querySelectorAll('.js-app img').length === 0 && rows[0].textContent.includes('<img src=x>'), 'a hostile name stays text');
@@ -45,3 +46,4 @@ ok(d.querySelectorAll('.js-tl figure').length === li.length - 1, 'an entry witho
 ok(Array.from(d.querySelectorAll('.js-app a')).every(a => a.protocol === 'https:' && a.target === '_blank' && /noopener/.test(a.rel)), 'links: https, new tab');
 console.log(n + ' checks, ' + fail + ' failed');
 process.exit(fail ? 1 : 0);
+});
