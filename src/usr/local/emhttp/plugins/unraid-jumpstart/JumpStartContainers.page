@@ -1,0 +1,57 @@
+Menu="JumpStart:1"
+Title="Containers and settings"
+Tag="cubes"
+Markdown="false"
+---
+<?php
+require_once "$docroot/plugins/unraid-jumpstart/include/page.php";
+$js_d = js_view();
+/* key => [label, reason and example, words for the choices] */
+$js_fields = [
+  'Service' => [
+    'SERVICE' => ['Jump Start', 'Off: nothing is watched, restarted or reported, also not after a reboot. ex. Off while you rebuild your containers.', ['yes' => 'On', 'no' => 'Off']],
+  ],
+  'Containers that lost their network' => [
+    'LOST' => ['When a container is cut off', 'It uses the network of another container, and that one restarted. Docker gives the other one a new network and leaves this one in the old, empty one until it restarts. Restarting is the default, because such a container certainly has no connection. ex. Restart it.', ['restart' => 'Restart it', 'notify' => 'Only tell me', 'off' => 'Do nothing']],
+    'STAY_UP' => ['Seconds the other container must be running first', 'So that nothing is restarted for a container that ends again at once. If it has a health check, it must be healthy too. The time doubles each time it restarts again, up to 30 minutes, and starts anew after 30 quiet minutes. ex. 10. More when it takes long to connect and has no health check, for example 60.'],
+    'REPAIR_NOTICE' => ['Tell me after each restart', 'A notification that names the containers and the reason. The History tab lists them in any case. ex. Yes, so that you notice when a VPN container restarts every day.', ['yes' => 'Yes', 'no' => 'No']],
+  ],
+  'Containers that stay unhealthy' => [
+    'UNHEALTHY' => ['When a container stays unhealthy', 'Its own health check fails. Docker only shows this and does nothing. Restarting is not offered for all containers at once: a database that repairs itself after a power cut can be unhealthy for a while, and a restart makes that worse. Choose "Restart it" in the table for the containers where you know that it helps. ex. Only tell me.', ['notify' => 'Only tell me', 'off' => 'Do nothing']],
+    'UNHEALTHY_MINUTES' => ['Minutes unhealthy before anything is done', 'Many containers recover by themselves within a few minutes. ex. 5. More for a container that is slow after an update, for example 15.'],
+    'MAX_RESTARTS' => ['Restarts at most', 'When this many did not help, more will not either. Jump Start then tells you once and leaves the container alone until it is healthy again or starts anew. ex. 3.'],
+    'WINDOW_MINUTES' => ['Within this many minutes', 'The time over which restarts are counted, and the shortest time between two notifications about the same container. ex. 60.'],
+  ],
+];
+?>
+<?=js_head()?>
+<div id="js-main" class="js-app">
+  <p id="js-status" class="js-status" role="status"></p>
+  <p>Docker restarts a container when it ends. It does nothing when a container is unhealthy, or when it still runs but has lost the network that it shares with another container. Jump Start watches for both. It never starts a container that you or another program stopped, and it waits while Appdata Backup runs. The log of the container itself shows why it became unhealthy or restarted.</p>
+  <h3 class="js-h" id="js-ct-h">Containers</h3>
+  <p class="js-muted">Health is the result of a check that the container brings along. Many have none, and then Docker can't tell whether the app works. A check that only looks inside its own container can stay healthy while the container is cut off, so Jump Start compares the networks instead.</p>
+  <table class="js-table" role="table" aria-labelledby="js-ct-h">
+    <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Container</th><th role="columnheader" scope="col">Health</th><th role="columnheader" scope="col">Network</th><th role="columnheader" scope="col">When cut off</th><th role="columnheader" scope="col">When unhealthy</th><th role="columnheader" scope="col">Last action</th></tr></thead>
+    <tbody role="rowgroup" id="js-rows"></tbody>
+  </table>
+  <p id="js-empty" class="js-muted" hidden></p>
+  <p class="js-actions"><button type="button" class="js-save">Apply</button> <button type="button" id="js-refresh">Refresh</button></p>
+  <form id="js-form" autocomplete="off">
+<?php foreach ($js_fields as $js_group => $js_set): ?>
+    <h3 class="js-h"><?=js_h($js_group)?></h3>
+<?php foreach ($js_set as $js_key => $js_f): $js_s = JS_SCHEMA[$js_key]; ?>
+    <div class="js-field">
+      <label for="js-<?=$js_key?>"><?=js_h($js_f[0])?></label>
+<?php if (isset($js_f[2])): ?>
+      <select id="js-<?=$js_key?>" data-key="<?=$js_key?>" aria-describedby="js-<?=$js_key?>-t"><?php foreach ($js_f[2] as $js_v => $js_t): ?><option value="<?=$js_v?>"<?=$js_d['cfg'][$js_key] === $js_v ? ' selected' : ''?>><?=js_h($js_t . ($js_s[0] === $js_v ? ' (default)' : ''))?></option><?php endforeach; ?></select>
+<?php else: ?>
+      <input type="number" id="js-<?=$js_key?>" data-key="<?=$js_key?>" value="<?=js_h($js_d['cfg'][$js_key])?>" min="<?=$js_s[2]?>" max="<?=$js_s[3]?>" step="1" required aria-describedby="js-<?=$js_key?>-t">
+<?php endif; ?>
+      <p id="js-<?=$js_key?>-t" class="js-muted"><?=js_h($js_f[1])?><?php if (!isset($js_f[2])): ?> From <?=$js_s[2]?> to <?=$js_s[3]?>, default <?=js_h($js_s[0])?>.<?php endif; ?></p>
+    </div>
+<?php endforeach; endforeach; ?>
+    <p class="js-actions"><button type="button" class="js-save">Apply</button></p>
+  </form>
+  <p id="js-note" class="js-note" role="status"></p>
+</div>
+<?=js_embed('js-data', $js_d)?>

@@ -1,0 +1,42 @@
+Menu="JumpStart:3"
+Title="Timeline"
+Tag="clock-o"
+Markdown="false"
+---
+<?php
+require_once "$docroot/plugins/unraid-jumpstart/include/page.php";
+$js_sum = js_read_json("$docroot/plugins/unraid-jumpstart/data/summary.json") ?? [];
+$js_tl = array_values(array_filter(js_read_json("$docroot/plugins/unraid-jumpstart/data/timeline.json") ?? [], 'is_array'));
+$js_threads = ['health' => 'Unhealthy containers', 'network' => 'Lost networks'];
+$js_kinds = ['request' => 'Request', 'proposal' => 'Proposal', 'decision' => 'Decision', 'reasoning' => 'Reasoning', 'workaround' => 'Workaround', 'release' => 'Release', 'plugin' => 'This plugin'];
+?>
+<?=js_head()?>
+<div id="js-time" class="js-app">
+<?php foreach ($js_sum as $js_s): if (!is_array($js_s) || !isset($js_s['title'], $js_s['text'])) continue; $js_seen = []; ?>
+  <h3 class="js-h"><?=js_h($js_s['title'])?></h3>
+  <p class="js-read"><?=js_h($js_s['text'])?></p>
+  <p class="js-muted">Sources: <?php foreach (array_values((array)($js_s['urls'] ?? [])) as $js_i => $js_u):
+    $js_n = js_source_name((string)$js_u); $js_seen[$js_n] = ($js_seen[$js_n] ?? 0) + 1; ?><?=$js_i ? ', ' : ''?><?=js_link((string)$js_u, $js_n . ($js_seen[$js_n] > 1 ? " ({$js_seen[$js_n]})" : ''))?><?php endforeach; ?></p>
+<?php endforeach; ?>
+  <h3 class="js-h" id="js-tl-h">How it came to this</h3>
+  <fieldset class="js-filter"><legend>Show</legend>
+    <label><input type="radio" name="js-thread" value="" checked> Both</label>
+<?php foreach ($js_threads as $js_k => $js_t): ?>
+    <label><input type="radio" name="js-thread" value="<?=$js_k?>"> <?=js_h($js_t)?></label>
+<?php endforeach; ?>
+    <span id="js-tl-count" role="status" class="js-muted"><?=count($js_tl)?> entries, oldest first</span>
+  </fieldset>
+  <ol class="js-tl" aria-labelledby="js-tl-h">
+<?php foreach ($js_tl as $js_e): ?>
+    <li data-thread="<?=js_h($js_e['thread'] ?? '')?>">
+      <p class="js-tl-top"><time datetime="<?=js_h($js_e['date'] ?? '')?>"><?=js_h($js_e['date'] ?? '')?></time> <span><?=js_h($js_kinds[$js_e['kind'] ?? ''] ?? '')?></span> <span><?=js_h($js_threads[$js_e['thread'] ?? ''] ?? '')?></span></p>
+      <h4><?=js_h($js_e['title'] ?? '')?></h4>
+      <p class="js-read"><?=js_h($js_e['text'] ?? '')?></p>
+<?php if (($js_e['quote'] ?? '') !== ''): ?>
+      <figure><blockquote><?=js_h($js_e['quote'])?></blockquote><figcaption><?=js_h($js_e['who'] ?? '')?></figcaption></figure>
+<?php endif; ?>
+      <p class="js-muted"><?=js_h($js_e['state'] ?? '')?> Checked <?=js_h($js_e['checked'] ?? '')?>. Source: <?=js_link((string)($js_e['url'] ?? ''), js_source_name((string)($js_e['url'] ?? '')))?></p>
+    </li>
+<?php endforeach; ?>
+  </ol>
+</div>

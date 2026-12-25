@@ -1,0 +1,4 @@
+#!/bin/bash
+# Unraid runs this once Docker is up: look at the containers now instead of at the next connection attempt.
+if [ -x /usr/local/bin/jumpstart ]; then /usr/local/bin/jumpstart resume >/dev/null; fi
+exit 0

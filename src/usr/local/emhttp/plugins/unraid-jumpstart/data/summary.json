@@ -1,0 +1,38 @@
+{
+  "written": "2026-12-25",
+  "why_docker_does_not": {
+    "title": "Why Docker does not do this",
+    "text": "Docker can test whether an app works, but outside Swarm it only reports the result. An early version could also stop an unhealthy container so that it would be restarted. That part was taken out in 2016: people need different reactions, and it was not clear how it should work. Project members have since added three reasons. Swarm already does it, restart policies only decide about containers that have stopped, and acting on health is close to managing containers as a group, which they see as outside the scope of docker run. Containers that share a network have a similar gap: Docker does not know when they should connect again. Both requests are still open, and contributions are welcome.",
+    "urls": [
+      "https://github.com/moby/moby/pull/22719#issuecomment-220015575",
+      "https://github.com/moby/moby/pull/22719#discussion_r63576771",
+      "https://github.com/moby/moby/pull/22719#issuecomment-221653874",
+      "https://github.com/moby/moby/issues/28400#issuecomment-712518653",
+      "https://github.com/moby/moby/issues/28400#issuecomment-1043519527",
+      "https://github.com/moby/moby/issues/28400#issuecomment-1507123557",
+      "https://github.com/moby/moby/issues/22784#issuecomment-366037124"
+    ]
+  },
+  "why_it_matters_on_unraid": {
+    "title": "Why it matters on Unraid",
+    "text": "Many Unraid servers send apps through a VPN container by sharing its network. When the VPN container is replaced by an update, Unraid's Docker page rebuilds the apps behind it. When it only restarts, it is still the same container, so there is nothing for that check to see. The apps keep running and look connected, but they have no network until they are restarted. A health check inside an app can miss this too, because the app still answers itself.",
+    "urls": [
+      "https://github.com/unraid/webgui/commit/68bcee42bec1daa849219ba67e0b3cd940b26ef9",
+      "https://forums.unraid.net/topic/164846-dockers-using-vpn-network-not-rebuilding-after-update-of-vpn-docker/",
+      "https://forums.unraid.net/topic/196293-anyone-else-seeing-vpn-linked-containers-randomly-become-3rd-party-in-72x/",
+      "https://forums.unraid.net/topic/200447-support-tetherd/",
+      "https://ca.unraid.net/apps/rebuild-dndc-027487u0szzpyu",
+      "https://github.com/passteque/gluetun/issues/641#issuecomment-2583209478"
+    ]
+  },
+  "why_this_plugin_now": {
+    "title": "Why this plugin exists now",
+    "text": "A VPN container on an Unraid server restarted by itself. The apps behind it stayed without network, and two of them still showed healthy. Docker's current release and its documentation have no setting that covers this for normal containers. Compose restarts dependent containers only for its own commands. Docker does announce every start, stop and health change, so a small plugin on the server can react to them. It restarts apps that lost a shared network, and it tells you about unhealthy containers or restarts the ones you choose.",
+    "urls": [
+      "https://github.com/moby/moby/issues/28400",
+      "https://docs.docker.com/reference/compose-file/workload-spec/",
+      "https://github.com/moby/moby/releases/tag/docker-v29.10.0",
+      "https://docs.docker.com/engine/containers/start-containers-automatically/"
+    ]
+  }
+}

@@ -1,0 +1,57 @@
+#!/usr/bin/php -q
+<?php
+/* jumpstart - control of the Jump Start daemon.
+ *   start | stop | restart | status     the daemon; start does nothing when it is turned off in the settings
+ *   reload                              read the settings again
+ *   hold                                Docker is about to stop: begin no restarts, return when those in progress are done (30 s at most)
+ *   resume                              Docker is up: look at the containers now */
+require_once (getenv('JS_ROOT') ?: '') . '/usr/local/emhttp/plugins/unraid-jumpstart/include/jumpstart.php';
+
+function wait_for(callable $done, float $seconds): bool {
+  for ($end = hrtime(true) + $seconds * 1e9; !$done(); usleep(50000)) if (hrtime(true) > $end) return false;
+  return true;
+}
+function start(): int {
+  if (js_running()) { echo "Jump Start is already running.\n"; return 0; }
+  if (js_settings()[0]['SERVICE'] !== 'yes') { echo "Jump Start is turned off in Settings, Jump Start.\n"; return 0; }
+  $p = proc_open(['setsid', '-f', PHP_BINARY, '-q', js_p('/usr/local/sbin/jumpstartd')], [['file', '/dev/null', 'r'], ['file', '/dev/null', 'w'], ['file', '/dev/null', 'w']], $pipes);
+  if (!is_resource($p) || proc_close($p) !== 0) { fwrite(STDERR, "Jump Start could not be started.\n"); return 1; }
+  if (!wait_for(fn() => js_running() === true && js_control_ready(), 10)) { fwrite(STDERR, "Jump Start did not start. See the system log.\n"); return 1; }
+  echo "Jump Start is running.\n";
+  return 0;
+}
+function js_control_ready(): bool { return file_exists(js_run('control.sock')); }
+function stop(): int {
+  if (js_running() === false) { echo "Jump Start is not running.\n"; return 0; }
+  /* it finishes a restart in progress first, so that no container stays stopped */
+  js_control('stop', 30);
+  if (!wait_for(fn() => js_running() === false, 5)) {
+    /* only the process that holds the lock, and only if it is the daemon */
+    $pid = (int)@file_get_contents(js_run('lock'));
+    $args = $pid > 1 ? explode("\0", (string)@file_get_contents("/proc/$pid/cmdline")) : [];
+    if (in_array(js_p('/usr/local/sbin/jumpstartd'), $args, true)) posix_kill($pid, SIGKILL);
+    if (!wait_for(fn() => js_running() === false, 5)) { fwrite(STDERR, "Jump Start could not be stopped.\n"); return 1; }
+    echo "Jump Start was ended while a restart was in progress. It finishes it at its next start.\n";
+    return 0;
+  }
+  echo "Jump Start is stopped.\n";
+  return 0;
+}
+function call(string $command, float $wait): int {
+  if (!js_running()) { echo "Jump Start is not running.\n"; return 0; }
+  $a = js_control($command, $wait);
+  if ($a === 'ok') return 0;
+  fwrite(STDERR, 'Jump Start: ' . ($a ?? 'no answer') . "\n");
+  return 1;
+}
+
+switch ($argv[1] ?? '') {
+  case 'start': exit(start());
+  case 'stop': exit(stop());
+  case 'restart': exit(stop() ?: start());
+  case 'status': $r = js_running(); echo $r === null ? "Not known whether Jump Start runs.\n" : ($r ? "Jump Start is running.\n" : "Jump Start is not running.\n"); exit($r ? 0 : 3);
+  case 'reload': exit(call('reload', 10));
+  case 'resume': exit(call('resume', 10));
+  case 'hold': exit(call('hold', 30));
+  default: fwrite(STDERR, "Usage: jumpstart {start|stop|restart|status|reload|hold|resume}\n"); exit(2);
+}

@@ -1,0 +1,4 @@
+#!/bin/bash
+# Unraid runs this before it stops Docker, and waits for it: start no more repairs, and let one in progress finish (30 s at most).
+if [ -x /usr/local/bin/jumpstart ]; then /usr/local/bin/jumpstart hold >/dev/null; fi
+exit 0

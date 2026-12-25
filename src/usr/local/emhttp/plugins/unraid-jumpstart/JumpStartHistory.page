@@ -1,0 +1,15 @@
+Menu="JumpStart:2"
+Title="History"
+Tag="history"
+Markdown="false"
+---
+<?php require_once "$docroot/plugins/unraid-jumpstart/include/page.php"; ?>
+<?=js_head()?>
+<div id="js-hist" class="js-app">
+  <p>What Jump Start did and why, newest first. The list holds the last <?=JS_HISTORY?> entries. It is kept in memory, so that the flash drive isn't written all the time, and is empty again after a reboot. Restarts and problems are also in the system log.</p>
+  <table class="js-table" role="table" aria-label="History">
+    <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Time</th><th role="columnheader" scope="col">Container</th><th role="columnheader" scope="col">What</th><th role="columnheader" scope="col">Why</th></tr></thead>
+    <tbody role="rowgroup" id="js-hist-rows"></tbody>
+  </table>
+  <p id="js-hist-empty" class="js-muted" hidden>Nothing yet since the last reboot.</p>
+</div>
