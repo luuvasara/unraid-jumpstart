@@ -46,7 +46,7 @@ function js_view(): array {
   $rows = [];
   foreach ($list ?? [] as $id => $c) {
     $name = $c['Name'];
-    if (substr($name, -strlen(JS_NEW)) === JS_NEW) continue;   // about to take the place of another one
+    if (substr($name, -strlen(JS_NEW)) === JS_NEW && $c['State'] === 'created') continue;   // about to take the place of another one
     $n = js_network($id, $list);
     $rows[] = [
       'name' => $name, 'state' => $c['State'], 'up' => $c['Up'],

@@ -90,7 +90,7 @@ final class JumpStart {
       note("{$j['name']}: finishing a restart that an earlier run began");
       if (($j['phase'] ?? 'stop') !== 'stop') { $this->leave($id, $j, -INF); continue; }
       /* count the stop signals since that time again: Docker still has the events */
-      $this->jobs[$id] = ['phase' => 'stop', 'sock' => null, 'buf' => '', 'sent' => now() - (time() - $j['began']), 'kills' => 0, 'recovered' => true, 'new' => '', 'rm' => false, 'proc' => null,
+      $this->jobs[$id] = ['phase' => 'stop', 'sock' => null, 'buf' => '', 'sent' => now() - (time() - $j['began']), 'kills' => 0, 'recovered' => true, 'new' => $j['new'] ?? '', 'rm' => isset($j['new']), 'proc' => null,
         'until' => now() + max(0, $j['timeout'] - (time() - $j['began'])) + 5] + $j;
       $since = min($since ?? PHP_INT_MAX, (int)$j['began']);
     }
@@ -669,7 +669,7 @@ final class JumpStart {
     $c = $this->list[$id];
     note("creating {$c['Name']} again: $why");
     $n = $this->left[$id]['n'] ?? null;
-    $this->jobs[$id] = array_merge($this->job($c, 'lost', $parent, $why), ['phase' => 'make', 'asked' => now()], $n === null ? [] : ['n' => $n + 1]);
+    $this->jobs[$id] = array_merge($this->job($c, $this->left[$id]['kind'] ?? 'lost', $parent, $why), ['phase' => 'make', 'asked' => now()], $n === null ? [] : ['n' => $n + 1]);
     $this->pending();
     $p = @proc_open([js_p('/usr/local/emhttp/plugins/' . JS_ID . '/scripts/recreate'), $c['Name']], [['file', '/dev/null', 'r'], ['pipe', 'w'], ['file', '/dev/null', 'w']], $pipes);
     if (!is_resource($p)) { $this->notMade($id, 'the script that creates it could not be started'); return; }
@@ -819,7 +819,7 @@ final class JumpStart {
     if ($this->jobs[$id]['kills'] > 1) { $this->dropJob($id, 'someone else stopped it at the same time, so it stays stopped'); return; }
     if (empty($this->jobs[$id]['died'])) {
       $i = js_get("/containers/$id/json");
-      if ($i === false) { $this->dropJob($id, 'it was removed'); return; }
+      if ($i === false && (!$j['rm'] || $j['new'] === '')) { $this->dropJob($id, 'it was removed'); return; }
       if ($i === null) { $this->failed($id, 'no answer from Docker'); return; }
       if (!empty($i['State']['Running']) && !empty($j['recovered'])) {
         unset($this->jobs[$id]);
@@ -830,7 +830,14 @@ final class JumpStart {
       if (!empty($i['State']['Running'])) { $this->failed($id, $j['refused'] ?? 'it did not stop'); return; }
     }
     /* begun by an earlier run: a backup can have started since, or Docker can be about to stop */
-    if (!empty($j['recovered'])) { unset($this->jobs[$id]); $this->leave($id, $j, -INF); $this->pending(); $this->lookSoon(0); return; }
+    if (!empty($j['recovered'])) {
+      unset($this->jobs[$id]);
+      /* our stop removed the old one, so the new one is what has to start */
+      if ($j['new'] !== '') $this->leave($j['new'], ['started' => '', 'finished' => ''] + $j, -INF); else $this->leave($id, $j, -INF);
+      $this->pending();
+      $this->lookSoon(0);
+      return;
+    }
     if ($j['new'] !== '') $this->swap($id); else $this->send($id, 'start');
   }
   private function finished(string $id): void {
@@ -914,7 +921,7 @@ final class JumpStart {
   /* ---------- files in RAM ---------- */
   private function pending(): void {
     $keep = [];
-    foreach ($this->jobs as $id => $j) if ($j['phase'] !== 'make') $keep[$id] = array_intersect_key($j, array_flip(['name', 'kind', 'parent', 'why', 'began', 'timeout', 'signal', 'started', 'n', 'phase']));
+    foreach ($this->jobs as $id => $j) if ($j['phase'] !== 'make') $keep[$id] = array_intersect_key($j, array_flip(['name', 'kind', 'parent', 'why', 'began', 'timeout', 'signal', 'started', 'n', 'phase'])) + ($j['rm'] && $j['new'] !== '' ? ['new' => $j['new']] : []);   // with --rm the new one can be all that is left
     foreach ($this->left as $id => $l) $keep[$id] ??= ['began' => time(), 'phase' => 'left'] + array_diff_key($l, ['at' => 0, 'since' => 0]);
     if ($keep) js_write_json(js_run('pending.json'), $keep); else @unlink(js_run('pending.json'));
     $this->journal = $keep;

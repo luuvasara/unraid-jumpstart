@@ -19,12 +19,15 @@ $custom = DockerUtil::custom();
 $subnet = DockerUtil::network($custom);
 $cpus = DockerUtil::cpus();
 $template = $DockerTemplates->getUserTemplate($name);
-$cmd = $template ? (string)xmlToCommand($template)[0] : '';
+[$cmd, , $image] = $template ? xmlToCommand($template) : ['', '', ''];
 ob_end_clean();
 if (!$template) stop('it has no Unraid template');
-/* never pull: this is about the network, not an update */
-$cmd = str_replace("--name='$name'", "--name='$name.jumpstart-new' --pull=never", $cmd, $n);
-if ($n !== 1 || strpos($cmd, '/docker create ') === false) stop('the command Unraid makes from its template is not the expected one');
+$cmd = str_replace("--name='$name'", "--name='$name.jumpstart-new'", (string)$cmd, $n);
+/* never pull: this is about the network, not an update. It stands right before the image, because the last --pull counts
+ * and the extra parameters of the template can have one */
+$at = strpos($cmd, ' ' . escapeshellarg((string)$image));
+if ($n !== 1 || $at === false || strpos($cmd, '/docker create ') === false) stop('the command Unraid makes from its template is not the expected one');
+$cmd = substr_replace($cmd, ' --pull=never', $at, 0);
 exec("$cmd 2>/dev/null", $out, $rc);
 foreach ($out as $line) if (preg_match('/^[0-9a-f]{64}$/D', trim($line)) === 1) $id = trim($line);
 if ($rc !== 0 || !isset($id)) stop("Docker could not create it from its template (exit code $rc). To see why, open it with Edit on the Docker page and press Apply");

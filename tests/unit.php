@@ -41,26 +41,26 @@ ok(js_http_answer("HTTP/1.0 200 OK\r\nContent-Length: 2\r\n\r\n[]") === [200, '[
 ok(js_http_answer("HTTP/1.0 200 OK\r\nContent-Length: 3\r\n\r\n[]")[0] === 0 && js_http_answer("HTTP/1.0 204")[0] === 0 && js_http_answer('')[0] === 0, 'an answer that was cut is none');
 ok(js_http_reason(409, '{"message":"a <b>\"x\"</b>\nc"}') === 'a b x /b c', 'the reason is plain text: ' . js_http_reason(409, '{"message":"a <b>\"x\"</b>\nc"}'));
 
-/* networks */
+/* networks (process ids that this script can't have itself) */
 function ns(int $pid, string $ns): void { global $R; @mkdir("$R/proc/$pid/ns", 0755, true); @unlink("$R/proc/$pid/ns/net"); symlink("net:[$ns]", "$R/proc/$pid/ns/net"); }
 function ct(string $name, int $pid, ?string $parent = '', bool $up = true, array $more = []): array { return $more + ['Name' => $name, 'Mode' => $parent === '' ? 'bridge' : "container:$parent", 'Parent' => $parent === '' ? '' : 'x', 'ParentId' => $parent, 'Up' => $up, 'Known' => true, 'Pid' => $pid]; }
-ns(getmypid(), '1'); ns(10, '100'); ns(20, '100'); ns(30, '100'); ns(11, '101');
-$l = ['v' => ct('vpn', 10), 'p' => ct('proxy', 20, 'v'), 'a' => ct('app', 30, 'p')];
+ns(getmypid(), '1'); ns(9000010, '100'); ns(9000020, '100'); ns(9000030, '100'); ns(9000011, '101');
+$l = ['v' => ct('vpn', 9000010), 'p' => ct('proxy', 9000020, 'v'), 'a' => ct('app', 9000030, 'p')];
 ok(js_network('v', $l)['state'] === 'own' && js_network('p', $l)['state'] === 'ok' && js_network('a', $l)['state'] === 'ok', 'all in one network');
-$l['v']['Pid'] = 11;
+$l['v']['Pid'] = 9000011;
 ok(js_network('p', $l) === ['state' => 'lost', 'by' => 'v', 'direct' => true], 'the top restarted: the next one is lost');
 ok(js_network('a', $l) === ['state' => 'lost', 'by' => 'v', 'direct' => false], 'and the one below it, but not by its own parent');
-ns(20, '101');
+ns(9000020, '101');
 ok(js_network('p', $l)['state'] === 'ok' && js_network('a', $l) === ['state' => 'lost', 'by' => 'p', 'direct' => true], 'the middle one is back: now the last one is next');
 $l['v']['Up'] = false;
 ok(js_network('p', $l)['state'] === 'waiting' && js_network('p', $l)['by'] === 'v', 'the top is down: waiting for it');
-$l['v']['Up'] = true; ns(30, '101'); $l['p']['Up'] = false;
+$l['v']['Up'] = true; ns(9000030, '101'); $l['p']['Up'] = false;
 ok(js_network('a', $l)['state'] === 'ok', 'only the middle one is down: the network is still there');
 $l['a']['ParentId'] = null;
 ok(js_network('a', $l) === ['state' => 'gone', 'by' => 'a', 'direct' => true], 'the parent was removed');
-$l['a'] += ['Gone' => 'x', 'NewParentId' => 'n']; $l['n'] = ct('vpn', 11);
+$l['a'] += ['Gone' => 'x', 'NewParentId' => 'n']; $l['n'] = ct('vpn', 9000011);
 ok(js_network('a', $l) === ['state' => 'replaced', 'by' => 'n', 'direct' => true], 'the parent was replaced');
-$l['b'] = ct('b', 30, 'a');
+$l['b'] = ct('b', 9000030, 'a');
 ok(js_network('b', $l) === ['state' => 'replaced', 'by' => 'n', 'direct' => false], 'and the one below it');
 $l['a']['Up'] = false;
 ok(js_network('a', $l) === ['state' => 'down'], 'stopped: down');
@@ -68,15 +68,15 @@ $l['a']['Refused'] = true;
 ok(js_network('a', $l)['state'] === 'replaced', 'stopped because Docker refused to start it: replaced');
 $l['n']['Up'] = false;
 ok(js_network('a', $l) === ['state' => 'waiting', 'by' => 'n', 'direct' => true], 'the new parent does not run yet: waiting');
-$l = ['v' => ct('v', 10), 'a' => ct('a', 99, 'v')];
+$l = ['v' => ct('v', 9000010), 'a' => ct('a', 9000099, 'v')];
 ok(js_network('a', $l)['state'] === 'unknown', 'a process that just ended: not known');
-$l = ['v' => ct('v', 11, '', true, ['Known' => false]), 'a' => ct('a', 20, 'v')]; ns(20, '100');
+$l = ['v' => ct('v', 9000011, '', true, ['Known' => false]), 'a' => ct('a', 9000020, 'v')]; ns(9000020, '100');
 $l['v']['Pid'] = 0;
 ok(js_network('a', $l)['state'] === 'unknown', 'Docker said nothing about the parent: not known');
-ns(20, '1');
-$l = ['v' => ct('v', 0, '', false), 'a' => ct('a', 20, 'v')];
+ns(9000020, '1');
+$l = ['v' => ct('v', 0, '', false), 'a' => ct('a', 9000020, 'v')];
 ok(js_network('a', $l)['state'] === 'ok', 'the network of the server stays');
-$l = ['a' => ct('a', 10, 'b'), 'b' => ct('b', 11, 'a')];
+$l = ['a' => ct('a', 9000010, 'b'), 'b' => ct('b', 9000011, 'a')];
 ok(js_network('a', $l)['state'] === 'unknown', 'a circle ends');
 
 /* templates */
@@ -85,6 +85,8 @@ $tpl = fn($file, $name, $net, $extra = '') => file_put_contents("$dir/$file", "<
 $tpl('my-a.xml', 'a', 'container:vpn'); $tpl('my-b.xml', 'b', 'none', "--cpus=1 --network 'container:vpn2' -e X=1"); $tpl('my-c.xml', 'c', 'br0'); $tpl('my-A.xml', 'A', 'container:x'); file_put_contents("$dir/my-0.xml", '<broken');
 ok(js_template_parent('a') === 'vpn' && js_template_parent('A') === 'x', 'the network in a template, by the exact name');
 ok(js_template_parent('b') === 'vpn2', 'and in its extra parameters');
+mkdir("$dir/sub"); $tpl('sub/my-e.xml', 'e', 'container:vpn'); $tpl('my-f.xml', 'f', 'none', '--network  container:vpn3');
+ok(js_template_parent('e') === 'vpn' && js_template_parent('f') === 'vpn3', 'a template in a folder, and two spaces');
 ok(js_template_parent('c') === '' && js_template_parent('d') === null, 'another network, and no template');
 $c = ['Name' => 'a', 'Unraid' => true, 'Stack' => ''];
 ok(js_new_parent('1', $c, ['vpn' => 'n']) === ['NewParentId' => 'n', 'Gone' => ''], 'the container that has its name now');

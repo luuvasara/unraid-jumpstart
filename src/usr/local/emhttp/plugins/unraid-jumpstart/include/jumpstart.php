@@ -231,12 +231,16 @@ function js_detail(array $i): array {
 /* The name of the container whose network the Unraid template of $name uses; '' when it uses none, null without a template.
  * The first template with this name counts, as in Unraid. */
 function js_template_parent(string $name): ?string {
-  $files = glob(js_p('/boot/config/plugins/dockerMan/templates-user/*.xml')) ?: [];
+  $dir = js_p('/boot/config/plugins/dockerMan/templates-user');
+  $files = [];
+  if (is_dir($dir)) foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS), RecursiveIteratorIterator::LEAVES_ONLY, RecursiveIteratorIterator::CATCH_GET_CHILD) as $f => $i) {
+    if ($i->isFile() && $i->getExtension() === 'xml' && $i->getBasename()[0] !== '.') $files[$f] = $i->getBasename('.xml');
+  }
   natcasesort($files);
-  foreach ($files as $f) {
+  foreach (array_keys($files) as $f) {
     $x = @simplexml_load_string((string)@file_get_contents($f, false, null, 0, 4 << 20), 'SimpleXMLElement', LIBXML_NONET | LIBXML_NOERROR | LIBXML_NOWARNING);
     if ($x === false || (string)$x->Name !== $name) continue;
-    if (preg_match('/--net(?:work)?[= ]["\']?container:([A-Za-z0-9_.-]+)/', (string)$x->ExtraParams, $m) === 1) return $m[1];
+    if (preg_match('/--net(?:work)?(?:=|\s+)["\']?container:([A-Za-z0-9_.-]+)/', (string)$x->ExtraParams, $m) === 1) return $m[1];
     return preg_match('/^container:([A-Za-z0-9_.-]+)$/D', trim((string)$x->Network), $m) === 1 ? $m[1] : '';
   }
   return null;
