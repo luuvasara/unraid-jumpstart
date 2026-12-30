@@ -15,7 +15,7 @@ Related: [Lookout](https://github.com/luuvasara/unraid-lookout) explains the err
 | A container | Jump Start |
 |---|---|
 | is cut off, because the container whose network it uses restarted | restarts it |
-| is cut off, because an update replaced that container | creates it again from its Unraid template, with the same settings |
+| is cut off, because an update replaced that container | creates it again from its Unraid template |
 | is cut off and has no Unraid template, for example in a Compose stack | tells you after 5 minutes, and what to do |
 | could not start, because an update replaced the container whose network it uses | creates it again and starts it, up to 7 days later |
 | stays unhealthy for 5 minutes | tells you, or restarts it if you choose so for that container, at most 3 times in an hour and 3 times in a row |

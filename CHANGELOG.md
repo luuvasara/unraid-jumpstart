@@ -3,7 +3,7 @@
 Copied by the build from the <CHANGES> block of unraid-jumpstart.plg; edit the .plg, not this file.
 
 ## 2026.12.30a
-- An update that replaces a VPN container (or any other container whose network others use) no longer leaves the others without a connection. A restart does not help them, so Jump Start creates them again from their Unraid templates, with the same settings, and starts them. The new container is made before the old one is removed.
+- An update that replaces a VPN container (or any other container whose network others use) no longer leaves the others without a connection. A restart does not help them, so Jump Start creates them again from their Unraid templates and starts them. The new container is made before the old one is removed.
 - The same for a container that Docker refused to start for that reason, for example after a backup. A container that you stopped stays stopped.
 - You are told when such a container can't be created again, for example because it belongs to a Compose stack, and what to do. Until now only the Containers tab showed it.
 

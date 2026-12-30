@@ -58,6 +58,7 @@ final class JumpStart {
   private array $own = [];          // ID => true: its next start is ours
   private array $ours = [];         // ID => true: its newest start was ours
   private array $done = [];         // "lost" or "replaced" and the ID of a parent => names of the containers reconnected since the last notice
+  private array $leaving = [];      // ID => true: created with --rm and told to stop; its new container waits until it is gone
   private array $root = [];         // ID of a container reconnected here => ID of the parent it began with, for the notice about those below it
   private array $gone = [];         // ID => ['since', 'told']: its parent does not exist, and nothing says what has its place
   private int $unsure = 0;          // looks in a row that left something unknown
@@ -239,7 +240,7 @@ final class JumpStart {
         elseif ($job === null || $this->jobs[$id]['phase'] === 'make') {
           $this->stopping[$id] = now();
           /* our stop is over, so this is someone who wants it stopped */
-          if (isset($this->left[$id]) && $this->isStop($signal, $this->left[$id]['signal'])) { unset($this->left[$id]); note("{$this->nameOf($id)}: something else stops it, so it stays stopped"); }
+          if (isset($this->left[$id]) && $this->isStop($signal, $this->left[$id]['signal'])) { $this->left = array_filter($this->left, fn($l, $x) => $x !== $id && ($l['old'] ?? '') !== $id, ARRAY_FILTER_USE_BOTH); note("{$this->nameOf($id)}: something else stops it, so it stays stopped"); }
         }
         break;
       case 'start':
@@ -255,7 +256,7 @@ final class JumpStart {
       case 'die':
         unset($this->stopping[$id], $this->sick[$id]['since'], $this->sick[$id]['told']);
         if ($job !== null && $this->jobs[$id]['phase'] === 'stop') $this->jobs[$id]['died'] = true;
-        if ($job !== null && $this->jobs[$id]['phase'] === 'make') $this->dropJob($id, 'it ended meanwhile');
+        if ($job !== null && $this->jobs[$id]['phase'] === 'make' && !isset($this->left[$id])) $this->dropJob($id, 'it ended meanwhile');   // else our own earlier stop ended it
         break;
       case 'destroy':
         /* created with --rm: our own stop removes it */
@@ -325,13 +326,22 @@ final class JumpStart {
   /* New containers that did not get the name of the old one yet, and belong to no work in progress. Where the old one is
    * gone the new one takes its place, else it is removed and made again when it is needed. */
   private function halfway(): void {
-    $this->unnamed = [];
+    $this->unnamed = $this->leaving = [];
     if (now() < $this->strays) $this->lookSoon(10);
     $names = array_flip(array_column($this->list, 'Name'));
     foreach ($this->list as $id => $c) {
       if (substr($c['Name'], -strlen(JS_NEW)) !== JS_NEW || $c['State'] !== 'created') continue;
       $name = substr($c['Name'], 0, -strlen(JS_NEW));
       if (!in_array($name, array_column($this->jobs, 'name'), true)) {
+        /* Docker removes the old one itself once it ends, which can be some time after our stop */
+        $old = $this->left[$id]['old'] ?? '';
+        if ($old !== '' && isset($this->list[$old]) && now() - $this->left[$id]['since'] < LATE) {
+          $this->unnamed[$id] = $this->leaving[$old] = true;
+          $this->wait[$name] = 'It was told to stop. The new container takes its place when it is gone.';
+          $this->lookSoon(2);
+          unset($this->list[$id]);
+          continue;
+        }
         if (isset($this->left[$id]) && !isset($names[$name])) {
           $status = js_call('POST', "/containers/$id/rename?name=$name")[0];
           if ($status === 204) { $this->list[$id]['Name'] = $name; continue; }
@@ -455,7 +465,7 @@ final class JumpStart {
       foreach ($children as $id => $name) {
         $n = $net[$id];
         $new = $n['state'] === 'replaced';
-        if ((!$new && $n['state'] !== 'lost') || isset($this->jobs[$id])) continue;
+        if ((!$new && $n['state'] !== 'lost') || isset($this->jobs[$id]) || isset($this->leaving[$id])) continue;
         /* in a chain, the container above comes first; its start leads to the next look */
         if (!$n['direct'] || in_array($net[$pid]['state'], ['lost', 'waiting', 'gone', 'unknown', 'replaced'], true)) { $this->wait[$name] = 'Waiting for the containers between it and the network.'; continue; }
         $left = $new && isset($this->left[$id]);
@@ -642,7 +652,7 @@ final class JumpStart {
   }
   /* A stop was sent to this container; start it when it is stopped and nobody else wants it stopped */
   private function leave(string $id, array $j, float $at): void {
-    $this->left[$id] = array_intersect_key($j, array_flip(['name', 'kind', 'parent', 'why', 'timeout', 'signal', 'made'])) + ['started' => $j['started'] ?? '', 'finished' => $j['finished'] ?? '', 'n' => $j['n'] ?? 0, 'at' => $at, 'since' => now()];
+    $this->left[$id] = array_intersect_key($j, array_flip(['name', 'kind', 'parent', 'why', 'timeout', 'signal', 'made', 'old'])) + ['started' => $j['started'] ?? '', 'finished' => $j['finished'] ?? '', 'n' => $j['n'] ?? 0, 'at' => $at, 'since' => now()];
   }
   /* This daemon ends for good: try each start once more now */
   private function lastTry(): void {
@@ -735,7 +745,7 @@ final class JumpStart {
     $new = $j['new'];
     unset($this->jobs[$id]);
     $this->leave($id, $j, now());
-    $this->leave($new, ['started' => '', 'finished' => '', 'made' => true] + $j, now());
+    $this->leave($new, ['started' => '', 'finished' => '', 'made' => true, 'old' => $j['rm'] ? $id : ''] + $j, now());
     $this->pending();
     /* without force: one that runs again is not removed */
     [$status, $body] = js_call('DELETE', "/containers/$id");
@@ -834,7 +844,7 @@ final class JumpStart {
     if (!empty($j['recovered'])) {
       unset($this->jobs[$id]);
       /* our stop removed the old one, so the new one is what has to start */
-      if ($j['new'] !== '') $this->leave($j['new'], ['started' => '', 'finished' => '', 'made' => true] + $j, -INF); else $this->leave($id, $j, -INF);
+      if ($j['new'] !== '') $this->leave($j['new'], ['started' => '', 'finished' => '', 'made' => true, 'old' => $id] + $j, -INF); else $this->leave($id, $j, -INF);
       $this->pending();
       $this->lookSoon(0);
       return;
@@ -876,6 +886,8 @@ final class JumpStart {
   private function failed(string $id, string $why): void {
     $j = $this->jobs[$id];
     unset($this->jobs[$id]);
+    /* with --rm this stop can still remove it, so the new one is kept for a while */
+    if ($j['phase'] === 'stop' && $j['rm'] && $j['new'] !== '') { $this->leave($j['new'], ['started' => '', 'finished' => '', 'made' => true, 'old' => $id] + $j, now()); $j['new'] = ''; }
     $this->discard($j);
     $n = $j['n'] ?? 0;
     if ($j['kind'] === 'unhealthy') { $this->sick[$id]['fails'] = ($this->sick[$id]['fails'] ?? 0) + 1; $this->sick[$id]['failedAt'] = now(); }
@@ -923,7 +935,7 @@ final class JumpStart {
   /* ---------- files in RAM ---------- */
   private function pending(): void {
     $keep = [];
-    foreach ($this->jobs as $id => $j) if ($j['phase'] !== 'make') $keep[$id] = array_intersect_key($j, array_flip(['name', 'kind', 'parent', 'why', 'began', 'timeout', 'signal', 'started', 'n', 'phase'])) + ($j['rm'] && $j['new'] !== '' ? ['new' => $j['new']] : []);   // with --rm the new one can be all that is left
+    foreach ($this->jobs as $id => $j) if ($j['phase'] !== 'make') $keep[$id] = array_intersect_key($j, array_flip(['name', 'kind', 'parent', 'why', 'began', 'timeout', 'signal', 'started', 'n', 'phase', 'made'])) + ($j['rm'] && $j['new'] !== '' ? ['new' => $j['new']] : []);   // with --rm the new one can be all that is left
     foreach ($this->left as $id => $l) $keep[$id] ??= ['began' => time(), 'phase' => 'left'] + array_diff_key($l, ['at' => 0, 'since' => 0]);
     if ($keep) js_write_json(js_run('pending.json'), $keep); else @unlink(js_run('pending.json'));
     $this->journal = $keep;
