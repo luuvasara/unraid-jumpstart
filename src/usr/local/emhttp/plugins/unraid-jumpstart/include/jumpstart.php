@@ -240,8 +240,13 @@ function js_template_parent(string $name): ?string {
   foreach (array_keys($files) as $f) {
     $x = @simplexml_load_string((string)@file_get_contents($f, false, null, 0, 4 << 20), 'SimpleXMLElement', LIBXML_NONET | LIBXML_NOERROR | LIBXML_NOWARNING);
     if ($x === false || (string)$x->Name !== $name) continue;
-    if (preg_match('/--net(?:work)?(?:=|\s+)["\']?container:([A-Za-z0-9_.-]+)/', (string)$x->ExtraParams, $m) === 1) return $m[1];
-    return preg_match('/^container:([A-Za-z0-9_.-]+)$/D', trim((string)$x->Network), $m) === 1 ? $m[1] : '';
+    /* a network among the extra parameters replaces the one in its own field; text in quotes can only look like one */
+    preg_match_all('/(?:[^\s"\']|"(?:\\\\.|[^"\\\\])*"|\'[^\']*\')+/', (string)$x->ExtraParams, $m);
+    $net = trim((string)$x->Network);
+    foreach ($m[0] as $i => $arg) {
+      if (preg_match('/^--net(?:work)?(?:=(.*))?$/sD', $arg, $v) === 1) { $net = trim($v[1] ?? $m[0][$i + 1] ?? '', "\"'"); break; }
+    }
+    return preg_match('/^container:([A-Za-z0-9_.-]+)$/D', $net, $m) === 1 ? $m[1] : '';
   }
   return null;
 }

@@ -87,6 +87,9 @@ ok(js_template_parent('a') === 'vpn' && js_template_parent('A') === 'x', 'the ne
 ok(js_template_parent('b') === 'vpn2', 'and in its extra parameters');
 mkdir("$dir/sub"); $tpl('sub/my-e.xml', 'e', 'container:vpn'); $tpl('my-f.xml', 'f', 'none', '--network  container:vpn3');
 ok(js_template_parent('e') === 'vpn' && js_template_parent('f') === 'vpn3', 'a template in a folder, and two spaces');
+$tpl('my-g.xml', 'g', 'container:vpn', "--env 'HELP=--network=container:x --network container:x' -e A=\"b --net=container:x\""); $tpl('my-h.xml', 'h', 'container:vpn', '--network=bridge'); $tpl('my-i.xml', 'i', 'container:vpn', '--network-alias=k');
+ok(js_template_parent('g') === 'vpn' && js_template_parent('i') === 'vpn', 'text that only looks like a network');
+ok(js_template_parent('h') === '', 'another network in the extra parameters');
 ok(js_template_parent('c') === '' && js_template_parent('d') === null, 'another network, and no template');
 $c = ['Name' => 'a', 'Unraid' => true, 'Stack' => ''];
 ok(js_new_parent('1', $c, ['vpn' => 'n']) === ['NewParentId' => 'n', 'Gone' => ''], 'the container that has its name now');

@@ -58,6 +58,7 @@ final class JumpStart {
   private array $own = [];          // ID => true: its next start is ours
   private array $ours = [];         // ID => true: its newest start was ours
   private array $done = [];         // "lost" or "replaced" and the ID of a parent => names of the containers reconnected since the last notice
+  private array $root = [];         // ID of a container reconnected here => ID of the parent it began with, for the notice about those below it
   private array $gone = [];         // ID => ['since', 'told']: its parent does not exist, and nothing says what has its place
   private int $unsure = 0;          // looks in a row that left something unknown
   private bool $unknown = false;    // this look did
@@ -247,7 +248,7 @@ final class JumpStart {
         else {
           $this->starts[$id] = ['n' => ($this->starts[$id]['n'] ?? 0) + 1, 'at' => now()];
           /* someone started it: a new beginning */
-          unset($this->sick[$id], $this->left[$id], $this->row[$id]);
+          unset($this->sick[$id], $this->left[$id], $this->row[$id], $this->root[$id]);
           if ($job !== null && $this->jobs[$id]['phase'] !== 'restart') $this->dropJob($id, 'someone else started it');
         }
         break;
@@ -260,7 +261,7 @@ final class JumpStart {
         /* created with --rm: our own stop removes it */
         if ($job !== null && $this->jobs[$id]['phase'] === 'stop' && $this->jobs[$id]['new'] !== '' && $this->jobs[$id]['rm']) { $this->jobs[$id]['died'] = true; break; }
         if ($job !== null && $this->jobs[$id]['phase'] !== 'restart') $this->dropJob($id, 'it was removed');
-        unset($this->stopping[$id], $this->sick[$id], $this->left[$id], $this->tried[$id], $this->restarts[$id], $this->row[$id], $this->parents[$id], $this->starts[$id], $this->own[$id]);
+        unset($this->stopping[$id], $this->sick[$id], $this->left[$id], $this->tried[$id], $this->restarts[$id], $this->row[$id], $this->parents[$id], $this->starts[$id], $this->own[$id], $this->root[$id]);
         break;
       case 'health_status: healthy':
         unset($this->sick[$id], $this->row[$id]);
@@ -635,13 +636,13 @@ final class JumpStart {
       if ($rest > 0) { $this->wait[$c['Name']] = 'Its last restart failed. It is started again soon.'; $this->lookSoon($rest); continue; }
       $why = $this->notNow($id);
       if ($why !== '') { $this->wait[$c['Name']] = "Not started yet: $why."; continue; }
-      $this->jobs[$id] = $this->job($c, $l['kind'], (string)$p, $l['why']) + ['n' => $l['n'] + 1];
+      $this->jobs[$id] = $this->job($c, $l['kind'], (string)$p, $l['why']) + ['n' => $l['n'] + 1, 'made' => !empty($l['made'])];
       $this->send($id, 'start');
     }
   }
   /* A stop was sent to this container; start it when it is stopped and nobody else wants it stopped */
   private function leave(string $id, array $j, float $at): void {
-    $this->left[$id] = array_intersect_key($j, array_flip(['name', 'kind', 'parent', 'why', 'timeout', 'signal'])) + ['started' => $j['started'] ?? '', 'finished' => $j['finished'] ?? '', 'n' => $j['n'] ?? 0, 'at' => $at, 'since' => now()];
+    $this->left[$id] = array_intersect_key($j, array_flip(['name', 'kind', 'parent', 'why', 'timeout', 'signal', 'made'])) + ['started' => $j['started'] ?? '', 'finished' => $j['finished'] ?? '', 'n' => $j['n'] ?? 0, 'at' => $at, 'since' => now()];
   }
   /* This daemon ends for good: try each start once more now */
   private function lastTry(): void {
@@ -734,7 +735,7 @@ final class JumpStart {
     $new = $j['new'];
     unset($this->jobs[$id]);
     $this->leave($id, $j, now());
-    $this->leave($new, ['started' => '', 'finished' => ''] + $j, now());
+    $this->leave($new, ['started' => '', 'finished' => '', 'made' => true] + $j, now());
     $this->pending();
     /* without force: one that runs again is not removed */
     [$status, $body] = js_call('DELETE', "/containers/$id");
@@ -833,7 +834,7 @@ final class JumpStart {
     if (!empty($j['recovered'])) {
       unset($this->jobs[$id]);
       /* our stop removed the old one, so the new one is what has to start */
-      if ($j['new'] !== '') $this->leave($j['new'], ['started' => '', 'finished' => ''] + $j, -INF); else $this->leave($id, $j, -INF);
+      if ($j['new'] !== '') $this->leave($j['new'], ['started' => '', 'finished' => '', 'made' => true] + $j, -INF); else $this->leave($id, $j, -INF);
       $this->pending();
       $this->lookSoon(0);
       return;
@@ -848,8 +849,9 @@ final class JumpStart {
     $made = !empty($j['made']);
     $this->record($j['name'], $made ? 'recreated' : 'restarted', $j['why']);
     note("{$j['name']} was " . ($made ? 'created again and started' : 'restarted'));
+    if ($j['kind'] === 'lost') $this->root[$id] = $this->root[$j['parent']] ?? $j['parent'];
     if ($this->cfg['REPAIR_NOTICE'] === 'yes') {
-      if ($j['kind'] === 'lost') $this->done[($made ? 'replaced ' : 'lost ') . $j['parent']][] = $j['name'];
+      if ($j['kind'] === 'lost') $this->done[($made ? 'replaced ' : 'lost ') . $this->root[$id]][] = $j['name'];
       else $this->tell($j['name'], "{$j['name']} was restarted", "{$j['why']} The log of {$j['name']} shows why.", 'normal');
     }
     $this->lookSoon(0.5);

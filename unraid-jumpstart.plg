@@ -7,7 +7,7 @@
   <!ENTITY pluginURL "&gitURL;/&name;.plg">
   <!ENTITY pkg       "&name;-&version;-x86_64-1.txz">
   <!ENTITY pkgURL    "&gitURL;/packages/&pkg;">
-  <!ENTITY md5       "dfbdc5c1b20bf12edc74e3fc345fbc69">
+  <!ENTITY md5       "099bd77b95c5e4f58f15f1a68c2ddc31">
 ]>
 <!-- Jump Start restarts Docker containers that lost their network because the container that provides it restarted, and
      tells about unhealthy containers, or restarts the ones the user chose.

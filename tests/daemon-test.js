@@ -193,7 +193,7 @@ async function replace() {
   await quiet(900); ok(did('make', 'a') === 1 && did('stop', 'a') === 1, 'only once'); ok(state().last.a.what === 'recreated', 'and is in the history');
 
   await rscene('a chain'); family(); add('c', { parent: 'a', labels: OF_UNRAID }); start('c', false); withTemplate('c', 'container:a'); await cli('start'); await quiet(5); update('vpn');
-  await until(() => fixed('a') && fixed('c'), 'the middle one and the last one'); ok(did('rename', 'a.jumpstart-new') === 1 && did('start', 'a') === 1 && did('make', 'c') === 1 && calls.indexOf('make:c') > calls.indexOf('start:a') && calls.indexOf('start:a') > calls.indexOf('rename:a.jumpstart-new'), 'in this order');
+  await until(() => fixed('a') && fixed('c'), 'the middle one and the last one'); ok(did('rename', 'a.jumpstart-new') === 1 && did('start', 'a') === 1 && did('make', 'c') === 1 && calls.indexOf('make:c') > calls.indexOf('start:a') && calls.indexOf('start:a') > calls.indexOf('rename:a.jumpstart-new'), 'in this order'); await until(() => /vpn was replaced[^\n]*reconnect them: (a, )?c\./.test(notes()), 'the notice about the last one names what was replaced'); ok(!/a was replaced/.test(notes()), 'not the one in between');
 
   await rscene('it was stopped, and Docker refuses to start it'); family(); end('a'); await cli('start'); update('vpn'); await quiet(60); ok(did('make', 'a') === 0 && !at('a').running, 'stopped: left alone');
   at('a').error = 'joining network namespace of container: No such container: x'; await until(() => fixed('a'), 'refused: created again and started'); ok(did('stop', 'a') === 0, 'without a stop');
@@ -205,7 +205,7 @@ async function replace() {
 
   await rscene('the old one can not be removed'); family({ keeps: true }); await cli('start'); await quiet(5); update('vpn'); await until(() => did('remove', 'a') === 1, 'it fails'); await quiet(8); ok(at('a') && !Object.values(C).some(c => /jumpstart-new/.test(c.name)), 'the new one is removed'); at('a').keeps = false; await until(() => fixed('a'), 'the next try works', 12000);
   await rscene('the new one does not get the name'); family(); await cli('start'); await quiet(5); update('vpn'); create.slow = 0; const t = setInterval(() => { const x = at('a.jumpstart-new'); if (x && x.first) { x.first = false; x.nameFails = 2; } }, 1); await until(() => fixed('a'), 'a later look gives it the name and starts it', 12000); clearInterval(t); ok(did('rename', 'a.jumpstart-new') === 3 && did('make', 'a') === 1, 'the third time'); ok(notes().split('a is stopped').length === 2, 'and one notice');
-  await rscene('the new one does not start'); family(); await cli('start'); await quiet(5); update('vpn'); const t2 = setInterval(() => { const x = at('a.jumpstart-new'); if (x && x.first) { x.first = false; x.startFails = 2; } }, 1); await until(() => fixed('a'), 'it is started later', 12000); clearInterval(t2); ok(did('make', 'a') === 1, 'without a second one');
+  await rscene('the new one does not start'); family(); await cli('start'); await quiet(5); update('vpn'); const t2 = setInterval(() => { const x = at('a.jumpstart-new'); if (x && x.first) { x.first = false; x.startFails = 2; } }, 1); await until(() => fixed('a'), 'it is started later', 12000); clearInterval(t2); ok(did('make', 'a') === 1, 'without a second one'); await until(() => /vpn was replaced[^\n]*reconnect them: a\./.test(notes()), 'and told as created again');
   await cli('stop'); await unlisten(); finish();
 }
 
