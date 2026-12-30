@@ -58,6 +58,16 @@ $l['v']['Up'] = true; ns(30, '101'); $l['p']['Up'] = false;
 ok(js_network('a', $l)['state'] === 'ok', 'only the middle one is down: the network is still there');
 $l['a']['ParentId'] = null;
 ok(js_network('a', $l) === ['state' => 'gone', 'by' => 'a', 'direct' => true], 'the parent was removed');
+$l['a'] += ['Gone' => 'x', 'NewParentId' => 'n']; $l['n'] = ct('vpn', 11);
+ok(js_network('a', $l) === ['state' => 'replaced', 'by' => 'n', 'direct' => true], 'the parent was replaced');
+$l['b'] = ct('b', 30, 'a');
+ok(js_network('b', $l) === ['state' => 'replaced', 'by' => 'n', 'direct' => false], 'and the one below it');
+$l['a']['Up'] = false;
+ok(js_network('a', $l) === ['state' => 'down'], 'stopped: down');
+$l['a']['Refused'] = true;
+ok(js_network('a', $l)['state'] === 'replaced', 'stopped because Docker refused to start it: replaced');
+$l['n']['Up'] = false;
+ok(js_network('a', $l) === ['state' => 'waiting', 'by' => 'n', 'direct' => true], 'the new parent does not run yet: waiting');
 $l = ['v' => ct('v', 10), 'a' => ct('a', 99, 'v')];
 ok(js_network('a', $l)['state'] === 'unknown', 'a process that just ended: not known');
 $l = ['v' => ct('v', 11, '', true, ['Known' => false]), 'a' => ct('a', 20, 'v')]; ns(20, '100');
@@ -68,6 +78,18 @@ $l = ['v' => ct('v', 0, '', false), 'a' => ct('a', 20, 'v')];
 ok(js_network('a', $l)['state'] === 'ok', 'the network of the server stays');
 $l = ['a' => ct('a', 10, 'b'), 'b' => ct('b', 11, 'a')];
 ok(js_network('a', $l)['state'] === 'unknown', 'a circle ends');
+
+/* templates */
+$dir = "$R/boot/config/plugins/dockerMan/templates-user"; @mkdir($dir, 0755, true);
+$tpl = fn($file, $name, $net, $extra = '') => file_put_contents("$dir/$file", "<?xml version=\"1.0\"?><Container><Name>$name</Name><Network>$net</Network><ExtraParams>$extra</ExtraParams></Container>");
+$tpl('my-a.xml', 'a', 'container:vpn'); $tpl('my-b.xml', 'b', 'none', "--cpus=1 --network 'container:vpn2' -e X=1"); $tpl('my-c.xml', 'c', 'br0'); $tpl('my-A.xml', 'A', 'container:x'); file_put_contents("$dir/my-0.xml", '<broken');
+ok(js_template_parent('a') === 'vpn' && js_template_parent('A') === 'x', 'the network in a template, by the exact name');
+ok(js_template_parent('b') === 'vpn2', 'and in its extra parameters');
+ok(js_template_parent('c') === '' && js_template_parent('d') === null, 'another network, and no template');
+$c = ['Name' => 'a', 'Unraid' => true, 'Stack' => ''];
+ok(js_new_parent('1', $c, ['vpn' => 'n']) === ['NewParentId' => 'n', 'Gone' => ''], 'the container that has its name now');
+ok(js_new_parent('1', $c, ['vpn' => '1'])['NewParentId'] === null && js_new_parent('1', $c, [])['Gone'] !== '', 'not itself, and none');
+ok(strpos(js_new_parent('1', ['Unraid' => false, 'Stack' => 's'] + $c, ['vpn' => 'n'])['Gone'], 'Compose stack s') !== false, 'a Compose stack');
 
 /* links */
 ok(strpos(js_link('https://github.com/a/b?x=1&y=2#z', 'T'), 'href="https://github.com/a/b?x=1&amp;y=2#z"') !== false, 'an https link');

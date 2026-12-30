@@ -2,12 +2,12 @@
 <!DOCTYPE PLUGIN [
   <!ENTITY name      "unraid-jumpstart">
   <!ENTITY author    "luuvasara">
-  <!ENTITY version   "2026.12.25c">
+  <!ENTITY version   "2026.12.30a">
   <!ENTITY gitURL    "https://raw.githubusercontent.com/luuvasara/unraid-jumpstart/main">
   <!ENTITY pluginURL "&gitURL;/&name;.plg">
   <!ENTITY pkg       "&name;-&version;-x86_64-1.txz">
   <!ENTITY pkgURL    "&gitURL;/packages/&pkg;">
-  <!ENTITY md5       "9724b39292e4361430fa2f9964ea2cf2">
+  <!ENTITY md5       "dfbdc5c1b20bf12edc74e3fc345fbc69">
 ]>
 <!-- Jump Start restarts Docker containers that lost their network because the container that provides it restarted, and
      tells about unhealthy containers, or restarts the ones the user chose.
@@ -17,6 +17,11 @@
         launch="Settings/JumpStart" pluginURL="&pluginURL;" support="https://github.com/luuvasara/unraid-jumpstart/issues">
 
 <CHANGES>
+###2026.12.30a
+- An update that replaces a VPN container (or any other container whose network others use) no longer leaves the others without a connection. A restart does not help them, so Jump Start creates them again from their Unraid templates, with the same settings, and starts them. The new container is made before the old one is removed.
+- The same for a container that Docker refused to start for that reason, for example after a backup. A container that you stopped stays stopped.
+- You are told when such a container can't be created again, for example because it belongs to a Compose stack, and what to do. Until now only the Containers tab showed it.
+
 ###2026.12.25c
 - A container that stops late, after Docker already reported that it could not be stopped, is started again.
 - An unhealthy container is also given up after the set number of restarts in a row, however far apart they are.

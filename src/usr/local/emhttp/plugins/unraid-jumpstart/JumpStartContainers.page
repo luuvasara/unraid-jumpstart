@@ -9,8 +9,9 @@ Markdown="false"
   <p id="js-status" class="js-status" role="status"></p>
   <ul class="js-facts">
     <li>Cut off: the container runs, but the one whose network it uses restarted and has a new network. Jump Start restarts it.</li>
+    <li>Replaced: an update created that container anew. A restart does not help then, so Jump Start creates the cut-off container again from its Unraid template, with the same settings.</li>
     <li>Unhealthy: the container's own health check fails. Jump Start tells you, or restarts it if you choose so here.</li>
-    <li>Stopped containers stay stopped.</li>
+    <li>Containers you stopped stay stopped.</li>
     <li>Nothing is restarted while Appdata Backup runs.</li>
   </ul>
   <table class="js-table" role="table" aria-label="Containers">

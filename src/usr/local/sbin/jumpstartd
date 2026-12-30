@@ -10,6 +10,10 @@
  * stop holds up nobody else. The check: a second stop signal during our stop means that someone else (the user, a
  * backup, an update) wants this container stopped. It then stays stopped.
  *
+ * A container whose parent was replaced can't be restarted. It gets a new container instead, made from its Unraid template
+ * by Unraid's own code (scripts/recreate) under another name while the old one still runs. Only when that worked is the old
+ * one stopped and removed, and the new one takes its name and is started.
+ *
  * Only RAM is written (/var/run/unraid-jumpstart): state.json for the page, pending.json with what was stopped here and
  * still has to start, so that a new daemon finishes it. A container Docker reported as "could not be stopped" can still
  * end later because of that stop, so it is kept there too, until it ends or gets a new start time. */
@@ -20,6 +24,8 @@ const RESTARTS_TELL = 6;  // starts of a parent, each within STABLE of the one b
 const SETTLE  = 300;   // longest time a parent that keeps restarting must run before its children are restarted (STAY_UP can be longer)
 const JOBS    = 6;     // restarts at the same time; one that takes longer than 30 s no longer counts
 const TRIES_TELL = 5;  // failed starts after which one notice is sent
+const REFUSED = 60;     // Docker has no event for a start it refused: look this often while a stopped container has lost its parent
+const GONE_TELL = 300; // a container that nothing here can reconnect stays so this long: one notice
 const LATE    = 120;   // Docker has not answered a call this long after the stop time: one notice
 const STOP_SIGNALS = ['HUP'=>1,'INT'=>2,'QUIT'=>3,'KILL'=>9,'USR1'=>10,'USR2'=>12,'TERM'=>15,'WINCH'=>28,'PWR'=>30];
 
@@ -51,9 +57,13 @@ final class JumpStart {
   private array $starts = [];       // ID => ['n' starts since the last look, 'at' time of the last one]
   private array $own = [];          // ID => true: its next start is ours
   private array $ours = [];         // ID => true: its newest start was ours
-  private array $done = [];         // ID of a parent => names of the containers reconnected since the last notice
+  private array $done = [];         // "lost" or "replaced" and the ID of a parent => names of the containers reconnected since the last notice
+  private array $gone = [];         // ID => ['since', 'told']: its parent does not exist, and nothing says what has its place
   private int $unsure = 0;          // looks in a row that left something unknown
   private bool $unknown = false;    // this look did
+  private array $unnamed = [];      // ID => true: a new container that did not get the name of the old one yet
+  private float $strays = 0;        // until then a call that was broken off can still create a container
+  private ?bool $updating = null;   // Unraid creates containers again right now; asked once per look, when it matters
   private array $stopping = [];     // ID => time: someone else sent it a stop signal
   private array $tried = [];        // child ID => ['key' start of the parent, 'n' restarts for it, 'at' time of the last]
   private array $sick = [];         // ID => ['since', 'told', 'gaveUp', 'fails' failed restarts, 'failedAt']
@@ -80,7 +90,7 @@ final class JumpStart {
       note("{$j['name']}: finishing a restart that an earlier run began");
       if (($j['phase'] ?? 'stop') !== 'stop') { $this->leave($id, $j, -INF); continue; }
       /* count the stop signals since that time again: Docker still has the events */
-      $this->jobs[$id] = ['phase' => 'stop', 'sock' => null, 'buf' => '', 'sent' => now() - (time() - $j['began']), 'kills' => 0, 'recovered' => true,
+      $this->jobs[$id] = ['phase' => 'stop', 'sock' => null, 'buf' => '', 'sent' => now() - (time() - $j['began']), 'kills' => 0, 'recovered' => true, 'new' => '', 'rm' => false, 'proc' => null,
         'until' => now() + max(0, $j['timeout'] - (time() - $j['began'])) + 5] + $j;
       $since = min($since ?? PHP_INT_MAX, (int)$j['began']);
     }
@@ -118,7 +128,10 @@ final class JumpStart {
       foreach (array_keys($this->jobs) as $id) $this->step($id);
       $this->write();
       if (!$this->jobs || !$this->events) $this->answerClients($this->jobs ? 'not finished' : 'ok');
-      if ($this->ending && (!$this->jobs || !$this->events)) return;
+      if ($this->ending && (!$this->jobs || !$this->events)) {
+        foreach ($this->jobs as $j) if ($j['phase'] === 'make') $this->discard($j);
+        return;
+      }
       $read = ['ctl' => $this->ctl];
       if ($this->events) $read['events'] = $this->events;
       $next = [];
@@ -222,7 +235,7 @@ final class JumpStart {
       case 'kill':
         $signal = (int)($e['Actor']['Attributes']['signal'] ?? 15);
         if ($job !== null && $this->jobs[$id]['phase'] === 'stop') $this->signalDuringJob($id, $signal);
-        elseif ($job === null) {
+        elseif ($job === null || $this->jobs[$id]['phase'] === 'make') {
           $this->stopping[$id] = now();
           /* our stop is over, so this is someone who wants it stopped */
           if (isset($this->left[$id]) && $this->isStop($signal, $this->left[$id]['signal'])) { unset($this->left[$id]); note("{$this->nameOf($id)}: something else stops it, so it stays stopped"); }
@@ -241,8 +254,11 @@ final class JumpStart {
       case 'die':
         unset($this->stopping[$id], $this->sick[$id]['since'], $this->sick[$id]['told']);
         if ($job !== null && $this->jobs[$id]['phase'] === 'stop') $this->jobs[$id]['died'] = true;
+        if ($job !== null && $this->jobs[$id]['phase'] === 'make') $this->dropJob($id, 'it ended meanwhile');
         break;
       case 'destroy':
+        /* created with --rm: our own stop removes it */
+        if ($job !== null && $this->jobs[$id]['phase'] === 'stop' && $this->jobs[$id]['new'] !== '' && $this->jobs[$id]['rm']) { $this->jobs[$id]['died'] = true; break; }
         if ($job !== null && $this->jobs[$id]['phase'] !== 'restart') $this->dropJob($id, 'it was removed');
         unset($this->stopping[$id], $this->sick[$id], $this->left[$id], $this->tried[$id], $this->restarts[$id], $this->row[$id], $this->parents[$id], $this->starts[$id], $this->own[$id]);
         break;
@@ -279,6 +295,12 @@ final class JumpStart {
     $this->list = $list;
     $this->wait = [];
     $this->unknown = false;
+    $this->updating = null;
+    $this->halfway();
+    /* stopped here for a restart, and its parent was replaced meanwhile: it was meant to run */
+    foreach ($this->left as $id => $_) if (isset($this->list[$id]) && $this->list[$id]['ParentId'] === null && $this->list[$id]['Known'] && !$this->list[$id]['Running']) $this->list[$id]['Refused'] = true;
+    $list = $this->list;
+    foreach ($list as $c) if ($c['ParentId'] === null && empty($c['Refused']) && js_ended_lately($c) && js_action('lost', $c['Name'], $this->cfg, $this->cts) !== 'off') { $this->lookSoon(REFUSED); break; }
     $this->track();
     $net = [];
     foreach ($list as $id => $c) $net[$id] = js_network($id, $list);
@@ -299,10 +321,39 @@ final class JumpStart {
     $this->lookSoon(backoff($n, 5));
   }
 
+  /* New containers that did not get the name of the old one yet, and belong to no work in progress. Where the old one is
+   * gone the new one takes its place, else it is removed and made again when it is needed. */
+  private function halfway(): void {
+    $this->unnamed = [];
+    if (now() < $this->strays) $this->lookSoon(10);
+    $names = array_flip(array_column($this->list, 'Name'));
+    foreach ($this->list as $id => $c) {
+      if (substr($c['Name'], -strlen(JS_NEW)) !== JS_NEW || $c['State'] !== 'created') continue;
+      $name = substr($c['Name'], 0, -strlen(JS_NEW));
+      if (!in_array($name, array_column($this->jobs, 'name'), true)) {
+        if (isset($this->left[$id]) && !isset($names[$name])) {
+          $status = js_call('POST', "/containers/$id/rename?name=$name")[0];
+          if ($status === 204) { $this->list[$id]['Name'] = $name; continue; }
+          $this->unnamed[$id] = true;
+          $this->wait[$name] = "It is called {$c['Name']} until Docker gives it its name back. This is tried again.";
+          if (!isset($this->told["name $id"])) {
+            $this->told["name $id"] = now();
+            $this->tell($name, "$name is stopped", "Jump Start created $name again and Docker did not give the new container its name yet. It is called {$c['Name']} for now. This is tried again until it works, and then it is started.");
+          }
+        } else {
+          unset($this->left[$id]);
+          $status = js_call('DELETE', "/containers/$id?v=1")[0];
+        }
+        if ($status !== 204 && $status !== 404) $this->unknown = true;
+      }
+      unset($this->list[$id]);
+    }
+  }
+
   /* Follow the starts of the containers whose network others use */
   private function track(): void {
     $ids = [];
-    foreach ($this->list as $c) if (!empty($c['ParentId'])) $ids[$c['ParentId']] = true;
+    foreach ($this->list as $c) foreach (['ParentId', 'NewParentId'] as $k) if (!empty($c[$k])) $ids[$c[$k]] = true;
     foreach ($ids as $id => $_) {
       $c = $this->list[$id];
       if (!$c['Known'] || $c['StartedAt'] === '') continue;
@@ -325,7 +376,7 @@ final class JumpStart {
   }
   private function forget(): void {
     foreach ($this->stopping as $id => $t) if (!isset($this->list[$id]) || now() - $t >= $this->stopTime($this->list[$id])) unset($this->stopping[$id]);
-    foreach (['parents', 'tried', 'sick', 'restarts', 'row', 'ours'] as $k) foreach ($this->$k as $id => $_) if (!isset($this->list[$id])) unset($this->$k[$id]);
+    foreach (['parents', 'tried', 'sick', 'restarts', 'row', 'ours', 'gone'] as $k) foreach ($this->$k as $id => $_) if (!isset($this->list[$id])) unset($this->$k[$id]);
     foreach ($this->own as $id => $_) if (!isset($this->jobs[$id])) unset($this->own[$id]);
     foreach ($this->told as $k => $t) if (now() - $t >= 86400) unset($this->told[$k]);
     if (count($this->last) > 500) $this->last = array_intersect_key($this->last, array_flip(array_column($this->list, 'Name')));
@@ -367,20 +418,24 @@ final class JumpStart {
     return false;
   }
 
-  /* 1. Containers that are cut off because the container whose network they use restarted */
+  /* 1. Containers that are cut off because the container whose network they use restarted or was replaced */
   private function lostNetwork(array $net): void {
     $by = [];
     foreach ($net as $id => $n) {
       $name = $this->list[$id]['Name'];
-      if (in_array($n['state'], ['lost', 'waiting'], true) && isset($n['by'])) $by[$n['by']][$id] = $name;
+      if (in_array($n['state'], ['lost', 'waiting', 'replaced'], true) && isset($n['by'])) $by[$n['by']][$id] = $name;
       if ($n['state'] === 'waiting') $this->wait[$name] = 'Waiting until ' . $this->list[$n['by']]['Name'] . ' runs again.';
       elseif ($n['state'] === 'unknown') $this->unknown = true;
-      elseif ($n['state'] === 'gone') $this->wait[$name] = $n['direct'] ? 'The container whose network it uses no longer exists under the ID that Docker stored. A restart does not help: on the Docker page open it with Edit and press Apply.' : 'Waiting for the containers between it and the network.';
+      elseif ($n['state'] === 'gone') $this->nothingToJoin($id, $n['direct']);
+      if ($n['state'] !== 'gone') unset($this->gone[$id]);
       if ($n['state'] === 'ok' && isset($this->tried[$id])) unset($this->tried[$id]);
     }
     if (js_unraid_does_it()) {
-      foreach ($net as $id => $n) if ($n['state'] === 'lost') $this->wait[$this->list[$id]['Name']] = 'Left to Unraid, which reconnects such containers itself.';
-      return;
+      foreach ($net as $id => $n) if ($n['state'] === 'lost') {
+        $this->wait[$this->list[$id]['Name']] = 'Left to Unraid, which reconnects such containers itself.';
+        unset($by[$n['by']][$id]);
+      }
+      $by = array_filter($by, fn($children) => array_filter(array_keys($children), fn($id) => $net[$id]['state'] === 'replaced'));
     }
     foreach ($by as $pid => $children) {
       $p = $this->list[$pid];
@@ -398,10 +453,13 @@ final class JumpStart {
       $tell = [];
       foreach ($children as $id => $name) {
         $n = $net[$id];
-        if ($n['state'] !== 'lost' || isset($this->jobs[$id])) continue;
+        $new = $n['state'] === 'replaced';
+        if ((!$new && $n['state'] !== 'lost') || isset($this->jobs[$id])) continue;
         /* in a chain, the container above comes first; its start leads to the next look */
-        if (!$n['direct'] || in_array($net[$pid]['state'], ['lost', 'waiting', 'gone', 'unknown'], true)) { $this->wait[$name] = 'Waiting for the containers between it and the network.'; continue; }
-        $action = js_action('lost', $name, $this->cfg, $this->cts);
+        if (!$n['direct'] || in_array($net[$pid]['state'], ['lost', 'waiting', 'gone', 'unknown', 'replaced'], true)) { $this->wait[$name] = 'Waiting for the containers between it and the network.'; continue; }
+        $left = $new && isset($this->left[$id]);
+        $action = js_action($left ? $this->left[$id]['kind'] : 'lost', $name, $this->cfg, $this->cts);
+        if ($left && $action !== 'restart') continue;   // startLeft() says so
         if ($action === 'off') { $this->wait[$name] = 'Nothing is done, as chosen for this container.'; continue; }
         if (isset($this->stopping[$pid])) { $this->wait[$name] = "Waiting: something is stopping {$p['Name']}."; $this->lookSoon(max(1, $this->stopTime($p) - (now() - $this->stopping[$pid]))); continue; }
         if ($p['Paused']) { $this->wait[$name] = "Waiting: {$p['Name']} is paused."; continue; }
@@ -410,15 +468,20 @@ final class JumpStart {
         $again = $t !== null && $t['key'] === "$pid {$p['StartedAt']}" ? $t['at'] + backoff($t['n']) - now() : 0;
         $rest = max($h['at'] + $h['need'] - now(), $again);
         if ($rest > 0) { $this->wait[$name] = "Waiting until {$p['Name']} has been running for " . $this->span($h['need']) . '.'; $this->lookSoon($rest); continue; }
-        if ($action === 'notify') { $tell[$id] = $name; $this->wait[$name] = 'Restart it to reconnect it. Jump Start only tells you, as chosen.'; continue; }
+        if ($action === 'notify') { $tell[$new][$id] = $name; $this->wait[$name] = ($new ? "Create it again to reconnect it: open it with Edit on the Docker page and press Apply." : 'Restart it to reconnect it.') . ' Jump Start only tells you, as chosen.'; continue; }
         $why = $this->notNow($id);
+        if ($why === '' && $new && $this->updating()) { $why = 'Unraid is updating containers'; $this->lookSoon(10); }
         if ($why !== '') { $this->wait[$name] = "Not restarted yet: $why."; continue; }
         $start[$id] = $name;
       }
-      if ($tell && !isset($this->told[$k = "lost $pid {$p['StartedAt']} " . implode(' ', $tell)])) {
+      foreach ($tell as $new => $names) {
+        $k = "lost $pid {$p['StartedAt']} " . implode(' ', $names);
+        if (isset($this->told[$k])) continue;
         $this->told[$k] = now();
-        $this->tell($p['Name'], 'Containers without a network', "{$p['Name']} restarted. These containers use its network and have no connection until they restart: " . implode(', ', $tell) . '.');
-        foreach ($tell as $name) $this->record($name, 'told', "{$p['Name']}, whose network it uses, restarted. It has no connection until it restarts.");
+        $this->tell($p['Name'], 'Containers without a network', $new
+          ? "{$p['Name']} was replaced, for example by an update. These containers used the network of the old one, have no connection and can't start again: " . implode(', ', $names) . '. Create them again: on the Docker page open each one with Edit and press Apply.'
+          : "{$p['Name']} restarted. These containers use its network and have no connection until they restart: " . implode(', ', $names) . '.');
+        foreach ($names as $name) $this->record($name, 'told', "{$p['Name']}, whose network it uses, " . ($new ? 'was replaced. It has no connection until it is created again.' : 'restarted. It has no connection until it restarts.'));
       }
       foreach ($start as $id => $name) {
         $why = $this->notNow($id);   // the ones before it count too
@@ -426,9 +489,27 @@ final class JumpStart {
         if (!$this->parents[$pid]['used']) { $this->parents[$pid]['used'] = true; $this->parents[$pid]['rounds']++; }
         $key = "$pid {$p['StartedAt']}";
         $this->tried[$id] = ['key' => $key, 'n' => ($this->tried[$id]['key'] ?? '') === $key ? $this->tried[$id]['n'] + 1 : 0, 'at' => now()];
-        $this->begin($id, 'lost', $pid, "{$p['Name']}, whose network it uses, restarted and left it without a connection.");
+        if ($net[$id]['state'] === 'replaced') $this->replace($id, $pid, "{$p['Name']}, whose network it uses, was replaced, for example by an update, and left it without a connection.");
+        else $this->begin($id, 'lost', $pid, "{$p['Name']}, whose network it uses, restarted and left it without a connection.");
       }
     }
+  }
+  private function updating(): bool { return $this->updating ??= js_updating(); }
+  /* Its parent does not exist, and nothing says what has its place. During an update that is so for a moment. */
+  private function nothingToJoin(string $id, bool $direct): void {
+    $c = $this->list[$id];
+    $name = $c['Name'];
+    if (!$direct) { $this->wait[$name] = 'Waiting for the containers between it and the network.'; return; }
+    $this->wait[$name] = "The container whose network it uses no longer exists. {$c['Gone']}";
+    if (js_action('lost', $name, $this->cfg, $this->cts) === 'off' || isset($this->jobs[$id]) || isset($this->left[$id])) return;
+    $this->gone[$id] ??= ['since' => now(), 'told' => false];
+    if ($this->gone[$id]['told']) return;
+    $rest = $this->gone[$id]['since'] + GONE_TELL - now();
+    if ($rest > 0) { $this->lookSoon($rest); return; }
+    $this->gone[$id]['told'] = true;
+    $what = $c['Up'] ? 'has no connection' : "is stopped and can't start";
+    $this->tell($name, "$name has no network", "$name $what: the container whose network it uses no longer exists, for example because an update replaced it. {$c['Gone']}");
+    $this->record($name, 'told', "The container whose network it uses no longer exists. {$c['Gone']}");
   }
 
   /* 2. Containers whose own health check fails */
@@ -442,7 +523,7 @@ final class JumpStart {
       $name = $c['Name'];
       $action = js_action('unhealthy', $name, $this->cfg, $this->cts);
       if ($action === 'off') continue;
-      if ($net[$id]['state'] === 'gone') $action = 'notify';   // a restart would fail
+      if (in_array($net[$id]['state'], ['gone', 'replaced'], true)) $action = 'notify';   // a restart would fail
       $s = &$this->sick[$id];
       $s['since'] ??= now();
       /* no network of its own: the container that provides it comes first, then this one is looked at afresh */
@@ -505,7 +586,7 @@ final class JumpStart {
   private function sickParent(string $id, array $net): string {
     $n = $net[$id];
     /* cut off: only when it is going to be reconnected. A restart because of its health does that too. */
-    if ($n['state'] === 'waiting' || ($n['state'] === 'lost' && !js_unraid_does_it() && js_action('lost', $this->list[$id]['Name'], $this->cfg, $this->cts) === 'restart')) return $this->list[$n['by']]['Name'];
+    if ($n['state'] === 'waiting' || (($n['state'] === 'replaced' || ($n['state'] === 'lost' && !js_unraid_does_it())) && js_action('lost', $this->list[$id]['Name'], $this->cfg, $this->cts) === 'restart')) return $this->list[$n['by']]['Name'];
     $seen = [];
     for ($x = $id; !empty($this->list[$x]['ParentId']) && !isset($seen[$x]); ) {
       $seen[$x] = true;
@@ -519,6 +600,7 @@ final class JumpStart {
   private function startLeft(array $net): void {
     foreach ($this->left as $id => $l) {
       if (isset($this->jobs[$id])) continue;
+      if (isset($this->unnamed[$id])) continue;
       $c = $this->list[$id] ?? null;
       if ($c === null) { unset($this->left[$id]); continue; }
       if (!$c['Known']) { $this->unknown = true; continue; }
@@ -539,9 +621,12 @@ final class JumpStart {
         continue;
       }
       $p = $c['ParentId'];
+      if ($p === null && $c['NewParentId'] !== null) continue;   // lostNetwork() creates it again
       if ($p === null) {
+        $rest = $l['since'] + GONE_TELL - now();   // an update removes the parent and creates it again
+        if ($rest > 0) { $this->wait[$c['Name']] = 'Stopped by Jump Start for a restart. Waiting for the container whose network it uses, which was removed.'; $this->lookSoon($rest); continue; }
         unset($this->left[$id]);
-        $this->tell($c['Name'], "{$c['Name']} could not be started", "{$c['Name']} was stopped to restart it. The container whose network it uses was removed meanwhile, so it can't start. Create it again on the Docker page (Edit, then Apply).");
+        $this->tell($c['Name'], "{$c['Name']} could not be started", "{$c['Name']} was stopped to restart it. The container whose network it uses was removed meanwhile, so it can't start. {$c['Gone']}");
         $this->record($c['Name'], 'failed', 'The container whose network it uses was removed meanwhile.', false);
         continue;
       }
@@ -564,6 +649,8 @@ final class JumpStart {
     $list = js_load(array_merge(array_keys($this->left), array_keys($this->jobs)));
     if ($list === null) return;
     $this->list = $list;
+    $this->halfway();
+    $list = $this->list;
     foreach ($this->left as $id => $_) $this->left[$id]['at'] = -INF;
     $net = [];
     foreach ($list as $id => $c) $net[$id] = js_network($id, $list);
@@ -573,7 +660,98 @@ final class JumpStart {
   /* ---------- restarting ---------- */
   private function job(array $c, string $kind, string $parent, string $why): array {
     return ['name' => $c['Name'], 'kind' => $kind, 'parent' => $parent, 'why' => $why, 'began' => time(), 'timeout' => $this->timeout($c), 'signal' => $c['StopSignal'] ?: 'TERM', 'started' => $c['StartedAt'],
-      'sock' => null, 'buf' => '', 'sent' => now(), 'until' => null, 'kills' => 0, 'phase' => ''];
+      'sock' => null, 'buf' => '', 'sent' => now(), 'until' => null, 'kills' => 0, 'phase' => '', 'new' => '', 'rm' => !empty($c['AutoRemove']), 'proc' => null];
+  }
+  /* Its parent was replaced. First the new container, under another name; the old one runs on until that is there. */
+  private function replace(string $id, string $parent, string $why): void {
+    $this->readEvents();
+    if (!$this->events || isset($this->stopping[$id])) { $this->lookSoon(1); return; }
+    $c = $this->list[$id];
+    note("creating {$c['Name']} again: $why");
+    $n = $this->left[$id]['n'] ?? null;
+    $this->jobs[$id] = array_merge($this->job($c, 'lost', $parent, $why), ['phase' => 'make', 'asked' => now()], $n === null ? [] : ['n' => $n + 1]);
+    $this->pending();
+    $p = @proc_open([js_p('/usr/local/emhttp/plugins/' . JS_ID . '/scripts/recreate'), $c['Name']], [['file', '/dev/null', 'r'], ['pipe', 'w'], ['file', '/dev/null', 'w']], $pipes);
+    if (!is_resource($p)) { $this->notMade($id, 'the script that creates it could not be started'); return; }
+    stream_set_blocking($pipes[1], false);
+    $this->jobs[$id]['proc'] = $p;
+    $this->jobs[$id]['sock'] = $pipes[1];
+  }
+  private function made(string $id, string $text): void {
+    $text = trim($text);
+    if (preg_match('/^ok ([0-9a-f]{64})$/D', $text, $m) !== 1) { $this->notMade($id, $text !== '' ? js_text($text) : 'the script that creates it ended without an answer'); return; }
+    $j = &$this->jobs[$id];
+    $j['new'] = $m[1];
+    $i = js_get("/containers/{$m[1]}/json");
+    if (!is_array($i) || ($i['HostConfig']['NetworkMode'] ?? '') !== "container:{$j['parent']}" || ($i['Name'] ?? '') !== "/{$j['name']}" . JS_NEW) { $this->notMade($id, "the container made from its template does not use the network of {$this->nameOf($j['parent'])}"); return; }
+    /* that took a moment, so look again before the old one is touched */
+    $this->readEvents();
+    if (!isset($this->jobs[$id])) return;
+    $old = js_get("/containers/$id/json");
+    if ($old === false) { $this->dropJob($id, 'it was removed'); return; }
+    if ($old === null) { $this->notMade($id, 'no answer from Docker'); return; }
+    $old = js_detail($old);
+    if (isset($this->stopping[$id])) { $this->dropJob($id, 'something else is stopping it'); return; }
+    if ($old['Paused']) { $this->dropJob($id, 'it was paused'); return; }
+    if ($old['StartedAt'] !== $j['started']) { $this->dropJob($id, 'someone else started it'); return; }
+    if ($this->ending || now() < $this->holdUntil || $this->backup()) {
+      unset($this->jobs[$id]);
+      $this->discard($j);
+      $this->lookSoon(5);
+      return;
+    }
+    if ($old['Running']) $this->send($id, 'stop'); else $this->swap($id);
+  }
+  /* The old container is as it was */
+  private function notMade(string $id, string $why): void {
+    $j = $this->jobs[$id];
+    unset($this->jobs[$id]);
+    $this->discard($j);
+    $this->pending();
+    note("{$j['name']} was not created again: $why");
+    $this->record($j['name'], 'failed', "It was not created again: $why. It is as it was before. Reason: {$j['why']}", false);
+    if (($this->tried[$id]['n'] ?? 0) >= TRIES_TELL && !isset($this->told["left $id"])) {
+      $this->told["left $id"] = now();
+      $this->tell($j['name'], "{$j['name']} could not be reconnected", "{$j['why']} It has to be created again, and that failed: $why. This is tried again every 30 minutes.");
+    }
+    $this->lookSoon(0.5);
+  }
+  /* Remove what was made for a job that does not go on */
+  private function discard(array $j): void {
+    if ($j['sock']) fclose($j['sock']);
+    if (is_resource($j['proc'] ?? null)) {
+      proc_terminate($j['proc']);
+      proc_close($j['proc']);
+      $this->strays = now() + LATE;   // halfway() removes what Docker still creates
+      $this->lookSoon(10);
+    }
+    if (($j['new'] ?? '') !== '') js_call('DELETE', "/containers/{$j['new']}?v=1");
+  }
+  /* The old one is stopped: the new one takes its place. Both are kept in "left" meanwhile, so whatever happens in between,
+   * the next look finds one of them and starts it. */
+  private function swap(string $id): void {
+    $j = $this->jobs[$id];
+    $new = $j['new'];
+    unset($this->jobs[$id]);
+    $this->leave($id, $j, now());
+    $this->leave($new, ['started' => '', 'finished' => ''] + $j, now());
+    $this->pending();
+    /* without force: one that runs again is not removed */
+    [$status, $body] = js_call('DELETE', "/containers/$id");
+    if ($status === 204 || $status === 404) {
+      unset($this->left[$id]);
+      [$status, $body] = js_call('POST', "/containers/$new/rename?name={$j['name']}");
+      if ($status === 204) {
+        foreach (['tried', 'restarts', 'row'] as $k) if (isset($this->$k[$id])) $this->$k[$new] = $this->$k[$id];
+        $this->jobs[$new] = ['new' => '', 'started' => '', 'made' => true] + $j;
+        $this->send($new, 'start');
+        return;
+      }
+    }
+    $why = js_http_reason($status, $body);
+    note("{$j['name']}: the new container did not take the place of the old one yet: $why");
+    $this->record($j['name'], 'failed', "The new container did not take the place of the old one yet: $why. Reason: {$j['why']}", false);
+    $this->lookSoon(5);
   }
   private function begin(string $id, string $kind, string $parent, string $why): void {
     $this->readEvents();
@@ -597,7 +775,7 @@ final class JumpStart {
     $j['sock'] = js_http_send('POST', "/containers/$id/$phase" . ($phase === 'start' ? '' : "?t={$j['timeout']}"));
     if ($j['sock']) stream_set_blocking($j['sock'], false); else $this->answer($id, 0, '');
   }
-  private function lateAt(array $j): float { return $j['asked'] + LATE + ($j['phase'] === 'start' ? 0 : ($j['timeout'] < 0 ? STABLE : $j['timeout'])); }
+  private function lateAt(array $j): float { return $j['asked'] + LATE + (in_array($j['phase'], ['start', 'make'], true) ? 0 : ($j['timeout'] < 0 ? STABLE : $j['timeout'])); }
   private function readJob(string $id): void {
     if (!isset($this->jobs[$id]) || !$this->jobs[$id]['sock']) return;
     $s = $this->jobs[$id]['sock'];
@@ -605,6 +783,7 @@ final class JumpStart {
     if (!feof($s)) return;
     fclose($s);
     $this->jobs[$id]['sock'] = null;
+    if ($this->jobs[$id]['phase'] === 'make') { proc_close($this->jobs[$id]['proc']); $this->jobs[$id]['proc'] = null; $this->made($id, $this->jobs[$id]['buf']); return; }
     $this->answer($id, ...js_http_answer($this->jobs[$id]['buf']));
   }
   private function answer(string $id, int $status, string $body): void {
@@ -627,6 +806,7 @@ final class JumpStart {
   private function step(string $id): void {
     $j = $this->jobs[$id] ?? null;
     if ($j !== null && $j['sock'] && empty($j['late']) && now() >= $this->lateAt($j)) {
+      if ($j['phase'] === 'make') { $this->notMade($id, 'Docker did not create it within ' . $this->span(LATE)); return; }
       $this->jobs[$id]['late'] = true;
       $what = $j['phase'] === 'start' ? 'start' : 'stop';
       $this->tell($j['name'], "{$j['name']} does not $what", "Docker was told to $what {$j['name']} for a restart " . $this->span(now() - $j['asked']) . " ago and has not answered. Jump Start keeps waiting. Look at {$j['name']} on the Docker page, and in the system log for errors of Docker or of a drive. {$j['why']}");
@@ -651,17 +831,18 @@ final class JumpStart {
     }
     /* begun by an earlier run: a backup can have started since, or Docker can be about to stop */
     if (!empty($j['recovered'])) { unset($this->jobs[$id]); $this->leave($id, $j, -INF); $this->pending(); $this->lookSoon(0); return; }
-    $this->send($id, 'start');
+    if ($j['new'] !== '') $this->swap($id); else $this->send($id, 'start');
   }
   private function finished(string $id): void {
     $j = $this->jobs[$id];
     unset($this->jobs[$id], $this->left[$id], $this->sick[$id]['fails']);
     if ($j['kind'] === 'unhealthy') { $this->restarts[$id][] = clock(); $this->row[$id] = ($this->row[$id] ?? 0) + 1; }
     $this->pending();
-    $this->record($j['name'], 'restarted', $j['why']);
-    note("{$j['name']} was restarted");
+    $made = !empty($j['made']);
+    $this->record($j['name'], $made ? 'recreated' : 'restarted', $j['why']);
+    note("{$j['name']} was " . ($made ? 'created again and started' : 'restarted'));
     if ($this->cfg['REPAIR_NOTICE'] === 'yes') {
-      if ($j['kind'] === 'lost') $this->done[$j['parent']][] = $j['name'];
+      if ($j['kind'] === 'lost') $this->done[($made ? 'replaced ' : 'lost ') . $j['parent']][] = $j['name'];
       else $this->tell($j['name'], "{$j['name']} was restarted", "{$j['why']} The log of {$j['name']} shows why.", 'normal');
     }
     $this->lookSoon(0.5);
@@ -670,19 +851,23 @@ final class JumpStart {
    * Returns when to look at this again, null when all is told. */
   private function tellDone(): ?float {
     $again = null;
-    foreach ($this->done as $pid => $names) {
+    foreach ($this->done as $key => $names) {
+      [$what, $pid] = explode(' ', $key);
       $rest = 0;
-      foreach ($this->jobs as $j) if ($j['parent'] === (string)$pid) $rest = max($rest, 30 - (now() - $j['sent']));
+      foreach ($this->jobs as $j) if ($j['parent'] === $pid) $rest = max($rest, 30 - (now() - $j['sent']));
       if ($rest > 0) { $again = min($again ?? INF, now() + $rest); continue; }
-      unset($this->done[$pid]);
-      $parent = $this->nameOf((string)$pid);
-      $this->tell($parent, count($names) > 1 ? 'Containers were reconnected' : "{$names[0]} was reconnected", "$parent restarted and left the containers that use its network without a connection. Restarted to reconnect them: " . implode(', ', $names) . ". The log of $parent shows why it restarted.", 'normal');
+      unset($this->done[$key]);
+      $parent = $this->nameOf($pid);
+      $this->tell($parent, count($names) > 1 ? 'Containers were reconnected' : "{$names[0]} was reconnected", $what === 'replaced'
+        ? "$parent was replaced, for example by an update, and the containers that used the network of the old one had no connection. Created again from their Unraid templates to reconnect them: " . implode(', ', $names) . '.'
+        : "$parent restarted and left the containers that use its network without a connection. Restarted to reconnect them: " . implode(', ', $names) . ". The log of $parent shows why it restarted.", 'normal');
     }
     return $again;
   }
   private function failed(string $id, string $why): void {
     $j = $this->jobs[$id];
     unset($this->jobs[$id]);
+    $this->discard($j);
     $n = $j['n'] ?? 0;
     if ($j['kind'] === 'unhealthy') { $this->sick[$id]['fails'] = ($this->sick[$id]['fails'] ?? 0) + 1; $this->sick[$id]['failedAt'] = now(); }
     note("{$j['name']} was not restarted: $why");
@@ -697,8 +882,8 @@ final class JumpStart {
   }
   private function dropJob(string $id, string $why): void {
     $j = $this->jobs[$id];
-    if ($j['sock']) fclose($j['sock']);
     unset($this->jobs[$id], $this->left[$id], $this->own[$id], $this->ours[$id]);
+    $this->discard($j);
     $this->pending();
     note("{$j['name']}: restart given up, $why");
     $this->record($j['name'], 'left', ucfirst("$why."));
@@ -729,7 +914,7 @@ final class JumpStart {
   /* ---------- files in RAM ---------- */
   private function pending(): void {
     $keep = [];
-    foreach ($this->jobs as $id => $j) $keep[$id] = array_intersect_key($j, array_flip(['name', 'kind', 'parent', 'why', 'began', 'timeout', 'signal', 'started', 'n', 'phase']));
+    foreach ($this->jobs as $id => $j) if ($j['phase'] !== 'make') $keep[$id] = array_intersect_key($j, array_flip(['name', 'kind', 'parent', 'why', 'began', 'timeout', 'signal', 'started', 'n', 'phase']));
     foreach ($this->left as $id => $l) $keep[$id] ??= ['began' => time(), 'phase' => 'left'] + array_diff_key($l, ['at' => 0, 'since' => 0]);
     if ($keep) js_write_json(js_run('pending.json'), $keep); else @unlink(js_run('pending.json'));
     $this->journal = $keep;
@@ -738,7 +923,7 @@ final class JumpStart {
     /* what is given up must not be started by a later run */
     if (array_diff_key($this->journal, $this->jobs + $this->left)) $this->pending();
     $jobs = [];
-    foreach ($this->jobs as $j) $jobs[$j['name']] = $j['phase'] === 'stop' ? 'Stopping it for a restart.' : ($j['phase'] === 'start' ? 'Starting it.' : 'Restarting it.');
+    foreach ($this->jobs as $j) $jobs[$j['name']] = $j['phase'] === 'make' ? 'Creating it again from its Unraid template.' : ($j['phase'] === 'stop' ? 'Stopping it for a restart.' : ($j['phase'] === 'start' ? 'Starting it.' : 'Restarting it.'));
     $d = ['docker' => (bool)$this->events, 'answers' => $this->silent === 0, 'problem' => $this->problem, 'unraid' => js_unraid_does_it(), 'wait' => $jobs + $this->wait, 'last' => $this->last, 'restarts' => $this->restarts, 'row' => $this->row, 'history' => $this->history];
     $text = md5((string)json_encode($d, JSON_INVALID_UTF8_SUBSTITUTE));
     if ($text === $this->written) return;

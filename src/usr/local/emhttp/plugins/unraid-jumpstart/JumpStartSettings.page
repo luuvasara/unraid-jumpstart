@@ -12,7 +12,7 @@ $js_fields = [
     'SERVICE' => ['Jump Start', 'Off: nothing is watched, restarted or reported, also after a reboot. ex. Off while you rebuild your containers.', ['yes' => 'On', 'no' => 'Off']],
   ],
   'Containers that are cut off' => [
-    'LOST' => ['When a container is cut off', 'What to do when the container whose network it uses restarted. ex. Restart it, because it has no connection until then.', ['restart' => 'Restart it', 'notify' => 'Only tell me', 'off' => 'Do nothing']],
+    'LOST' => ['When a container is cut off', 'What to do when the container whose network it uses restarted, or was replaced by an update. After an update it is created again from its Unraid template. ex. Restart it, because it has no connection until then.', ['restart' => 'Restart it', 'notify' => 'Only tell me', 'off' => 'Do nothing']],
     'STAY_UP' => ['Wait for the other container (seconds)', 'How long the other container must run first; with a health check, it must be healthy too. ex. 10. Raise it to 60 for a VPN container that connects slowly and has no health check.'],
     'REPAIR_NOTICE' => ['Tell me after each restart', 'Sends an Unraid notification with the names and the reason. ex. Yes, so that you notice a VPN container that restarts every day.', ['yes' => 'Yes', 'no' => 'No']],
   ],

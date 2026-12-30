@@ -1,0 +1,31 @@
+#!/usr/bin/php -q
+<?php
+/* recreate NAME - create a second container from the Unraid template of the container NAME, called NAME.jumpstart-new.
+ * The container NAME is not touched: jumpstartd swaps the two later. The command comes from Unraid's own code, as in its
+ * script rebuild_container. Prints "ok <ID>" or one line that says what went wrong. The command itself and what Docker
+ * says about it are never printed, because they can hold passwords from the template. */
+$name = (string)($argv[1] ?? '');
+$docroot = '/usr/local/emhttp';
+$_SERVER['DOCUMENT_ROOT'] = $docroot;
+function stop(string $why): void { echo "$why\n"; exit(1); }
+if (preg_match('/^[A-Za-z0-9][A-Za-z0-9_.-]{0,230}$/D', $name) !== 1) stop('this name is not valid');
+$var = @parse_ini_file('/var/local/emhttp/var.ini') ?: [];   // time zone and server name, which Unraid puts into the container
+ob_start();
+require_once "$docroot/plugins/dynamix.docker.manager/include/DockerClient.php";
+$DockerClient = new DockerClient();
+$DockerUpdate = new DockerUpdate();
+$DockerTemplates = new DockerTemplates();
+$custom = DockerUtil::custom();
+$subnet = DockerUtil::network($custom);
+$cpus = DockerUtil::cpus();
+$template = $DockerTemplates->getUserTemplate($name);
+$cmd = $template ? (string)xmlToCommand($template)[0] : '';
+ob_end_clean();
+if (!$template) stop('it has no Unraid template');
+/* never pull: this is about the network, not an update */
+$cmd = str_replace("--name='$name'", "--name='$name.jumpstart-new' --pull=never", $cmd, $n);
+if ($n !== 1 || strpos($cmd, '/docker create ') === false) stop('the command Unraid makes from its template is not the expected one');
+exec("$cmd 2>/dev/null", $out, $rc);
+foreach ($out as $line) if (preg_match('/^[0-9a-f]{64}$/D', trim($line)) === 1) $id = trim($line);
+if ($rc !== 0 || !isset($id)) stop("Docker could not create it from its template (exit code $rc). To see why, open it with Edit on the Docker page and press Apply");
+echo "ok $id\n";

@@ -5,7 +5,7 @@
   var AJAX = '/plugins/unraid-jumpstart/include/ajax.php';
   var LOST = { '': '', restart: 'Restart it', notify: 'Only tell me', off: 'Do nothing' };
   var SICK = { '': '', notify: 'Only tell me', restart: 'Restart it', off: 'Do nothing' };
-  var WHAT = { restarted: 'Restarted', failed: 'Not restarted', told: 'You were told', left: 'Left alone', 'gave up': 'Gave up' };
+  var WHAT = { restarted: 'Restarted', recreated: 'Created again', failed: 'Not restarted', told: 'You were told', left: 'Left alone', 'gave up': 'Gave up' };
   var view = null, dirty = Object.create(null), busy = false, edits = { 'js-note': 0, 'js-ct-note': 0 };
   function el(id) { return document.getElementById(id); }
   function node(tag, text, cls) { var n = document.createElement(tag); if (text) n.textContent = text; if (cls) n.className = cls; return n; }
@@ -43,7 +43,7 @@
       var tr = row();
       cell(tr, 'Container').appendChild(node('span', r.name, 'js-name'));
       health(cell(tr, 'Health'), r);
-      cell(tr, 'Network').appendChild(node('span', r.network, ['lost', 'waiting', 'gone'].indexOf(r.net) >= 0 ? 'js-bad' : ''));
+      cell(tr, 'Network').appendChild(node('span', r.network, ['lost', 'waiting', 'replaced', 'gone'].indexOf(r.net) >= 0 ? 'js-bad' : ''));
       var td = cell(tr, 'When cut off');
       if (r.shares) choice(td, r, 'lost', LOST, 'When cut off'); else td.appendChild(node('span', 'Does not share a network', 'js-muted'));
       choice(cell(tr, 'When unhealthy'), r, 'unhealthy', SICK, 'When unhealthy');

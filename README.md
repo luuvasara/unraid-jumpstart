@@ -15,12 +15,17 @@ Related: [Lookout](https://github.com/luuvasara/unraid-lookout) explains the err
 | A container | Jump Start |
 |---|---|
 | is cut off, because the container whose network it uses restarted | restarts it |
+| is cut off, because an update replaced that container | creates it again from its Unraid template, with the same settings |
+| is cut off and has no Unraid template, for example in a Compose stack | tells you after 5 minutes, and what to do |
+| could not start, because an update replaced the container whose network it uses | creates it again and starts it, up to 7 days later |
 | stays unhealthy for 5 minutes | tells you, or restarts it if you choose so for that container, at most 3 times in an hour and 3 times in a row |
 | was stopped by you or another program | leaves it stopped |
 
+When a container has to be created again, the new one is made first, from the image that is already there. The old one is removed only after that worked, so a template that no longer works does not cost you the container.
+
 Unhealthy containers are not all restarted by default: a database that repairs itself can be unhealthy for a while, and a restart makes that worse.
 
-Nothing is restarted while Appdata Backup runs. Jump Start waits for messages from Docker instead of asking again and again, and it writes to the flash drive only when you save settings.
+Nothing is restarted while Appdata Backup runs. Jump Start waits for messages from Docker instead of asking again and again. There is one exception: Docker sends no message when it refuses to start a container, so while a stopped container has lost the one whose network it uses, Jump Start asks once a minute. It writes to the flash drive only when you save settings.
 
 ## The tabs
 

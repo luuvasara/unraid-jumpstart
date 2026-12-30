@@ -1,15 +1,15 @@
 /* The real daemon and command against a stand-in for Docker: an HTTP server on a socket in a fake root, with containers,
  * network namespaces (links in a fake /proc) and events. JS_SPEED makes the daemon's time run faster.
- * Two parts, which can run at the same time: "main" (20 times as fast) and "edge" (100 times), for what takes hours.
+ * Parts that can run at the same time: "main", "replace" and "broken" (20 times as fast) "edge" and "late" (100 times), for what takes hours.
  * What Docker itself does (which events a stop sends, and when) was taken from a real one. */
 'use strict';
 const fs = require('fs'), path = require('path'), http = require('http'), { spawnSync, execFileSync } = require('child_process');
-const PART = process.argv[2] === 'edge' ? 'edge' : 'main';
+const PART = ['edge', 'replace', 'broken', 'late'].includes(process.argv[2]) ? process.argv[2] : 'main';
 const HERE = path.join(__dirname, '..'), REAL = path.join(HERE, 'tests/.work/daemon-root-' + PART);
 /* the path of a socket can have 107 characters, so the root is reached through a short link */
 const TMP = fs.mkdtempSync(path.join(require('os').tmpdir(), 'js-')), R = path.join(TMP, 'r');
 fs.symlinkSync(REAL, R);
-const SPEED = PART === 'edge' ? 100 : 20, RUN = path.join(R, 'var/run/unraid-jumpstart'), CLI = path.join(R, 'usr/local/bin/jumpstart');
+const SPEED = ['edge', 'late'].includes(PART) ? 100 : 20, RUN = path.join(R, 'var/run/unraid-jumpstart'), CLI = path.join(R, 'usr/local/bin/jumpstart');
 /* a run that broke off leaves its daemon behind */
 function stopOld() { try { const p = Number(fs.readFileSync(RUN + '/lock', 'utf8')); if (fs.readFileSync(`/proc/${p}/cmdline`, 'utf8').includes('/usr/local/sbin/jumpstartd')) process.kill(p, 'SIGKILL'); } catch (e) { /* none */ } }
 stopOld();
@@ -29,44 +29,49 @@ const notes = () => { try { return fs.readFileSync(R + '/notes', 'utf8'); } catc
 const state = () => { try { return JSON.parse(fs.readFileSync(RUN + '/state.json', 'utf8')); } catch (e) { return { history: [], wait: {}, last: {} }; } };
 const id = name => Buffer.from(name).toString('hex').padEnd(64, '0');
 const at = name => Object.values(C).find(c => c.name === name);
+const parentId = c => c.parentId || id(c.parent);
 const did = (what, name) => calls.filter(c => c === what + ':' + name).length;
 function event(c, action, attrs = {}) {
   nano += 1000n;
   const e = JSON.stringify({ Type: 'container', Action: action, Actor: { ID: c.id, Attributes: Object.assign({ name: c.name }, attrs) }, time: Number(nano / 1000000000n) }).slice(0, -1) + ',"timeNano":' + nano + '}\n';
   streams.forEach(s => s.write(e));
 }
-function add(name, o = {}) { C[id(name)] = Object.assign({ id: id(name), name, parent: '', running: false, paused: false, health: 'none', slow: 0, startFails: 0, autoRemove: false, finished: '', pid: 0 }, o); return at(name); }
+function add(name, o = {}) { const key = o.id || id(name); C[key] = Object.assign({ id: key, name, parent: '', running: false, paused: false, health: 'none', slow: 0, startFails: 0, autoRemove: false, finished: '', pid: 0 }, o); return at(name); }
 function start(name, tell = true) {
   const c = at(name);
   c.running = true; c.pid = ++pid; c.started = new Date().toISOString() + '-' + pid;
-  const up = c.parent ? C[id(c.parent)] : null;
+  const up = c.parent ? C[parentId(c)] : null; c.error = '';
   c.ns = up ? up.ns : ++netns;
   fs.mkdirSync(`${R}/proc/${c.pid}/ns`, { recursive: true });
   fs.symlinkSync(`net:[${c.ns}]`, `${R}/proc/${c.pid}/ns/net`);
   if (tell) event(c, 'start');
 }
-function end(name) { const c = at(name); fs.rmSync(`${R}/proc/${c.pid}`, { recursive: true, force: true }); c.running = false; c.ends = (c.ends || 0) + 1; c.pid = 0; c.finished = new Date().toISOString() + '-' + pid; event(c, 'die', { exitCode: '0' }); }
+function end(name) { const c = at(name); fs.rmSync(`${R}/proc/${c.pid}`, { recursive: true, force: true }); c.running = false; c.ends = (c.ends || 0) + 1; c.pid = 0; c.finished = new Date().toISOString() + '-' + pid; event(c, 'die', { exitCode: '0' }); if (c.vanishes) remove(c); }
 function again(name) { end(name); start(name); }   // it restarts by itself
 function signal(name, s) { event(at(name), 'kill', { signal: String(s) }); }
 const health = (name, h) => { at(name).health = h; event(at(name), 'health_status: ' + h); };
-const stateOf = c => ({ Status: c.running ? 'running' : 'exited', Running: c.running, Paused: c.paused, Restarting: false, Pid: c.pid, StartedAt: c.started || '', FinishedAt: c.finished, Error: '', Health: c.health === 'none' ? undefined : { Status: c.health } });
+const stateOf = c => ({ Status: c.running ? 'running' : (c.fresh ? 'created' : 'exited'), Running: c.running, Paused: c.paused, Restarting: false, Pid: c.pid, StartedAt: c.started || '', FinishedAt: c.finished, Error: c.error || '', Health: c.health === 'none' ? undefined : { Status: c.health } });
 function answer(q, r) {
   const u = new URL(q.url, 'http://x'), p = u.pathname;
   const send = (code, d) => { const b = d === undefined ? '' : JSON.stringify(d); r.writeHead(code, { 'Content-Length': Buffer.byteLength(b) }); r.end(b); };
   if (dead) return send(500, { message: 'out of order' });
   if (p === '/events') { r.writeHead(200); r.flushHeaders(); streams.push(r); r.on('close', () => { streams = streams.filter(s => s !== r); }); return undefined; }
   calls.push('list');
-  if (p === '/containers/json') return send(200, Object.values(C).map(c => ({ Id: c.id, Names: c.links ? [...c.links, '/' + c.name] : ['/' + c.name], State: c.paused ? 'paused' : (c.running ? 'running' : 'exited'), Status: c.running ? 'Up 5 minutes' + (c.paused ? ' (Paused)' : ({ none: '', starting: ' (health: starting)' }[c.health] ?? ` (${c.health})`)) : 'Exited (0)', HostConfig: { NetworkMode: c.parent ? 'container:' + id(c.parent) : 'bridge' } })));
+  if (p === '/containers/json') return send(200, Object.values(C).map(c => ({ Id: c.id, Names: c.links ? [...c.links, '/' + c.name] : ['/' + c.name], Labels: c.labels || {}, State: c.paused ? 'paused' : (c.running ? 'running' : (c.fresh ? 'created' : 'exited')), Status: c.running ? 'Up 5 minutes' + (c.paused ? ' (Paused)' : ({ none: '', starting: ' (health: starting)' }[c.health] ?? ` (${c.health})`)) : 'Exited (0)', HostConfig: { NetworkMode: c.parent ? 'container:' + parentId(c) : 'bridge' } })));
   calls.pop();
-  const m = p.match(/^\/containers\/([0-9a-f]+)\/(json|stop|start|restart)$/), c = m && C[m[1]];
+  if (p === '/test/create') { const name = u.searchParams.get('name'); return makes(name, made => send(made ? 201 : 500, made ? { Id: made.id } : { message: 'no' })); }
+  const m = p.match(/^\/containers\/([0-9a-f]+)(?:\/(json|stop|start|restart|rename))?$/), c = m && C[m[1]];
   if (!c) return send(404, { message: 'No such container' });
-  if (m[2] === 'json') return c.mute ? send(500, { message: 'no' }) : send(200, { Id: c.id, Name: '/' + c.name, State: stateOf(c), HostConfig: { NetworkMode: c.parent ? 'container:' + id(c.parent) : 'bridge', AutoRemove: c.autoRemove }, Config: { StopTimeout: c.timeout } });
-  calls.push(m[2] + ':' + c.name);
+  if (m[2] === 'json') return c.mute ? send(500, { message: 'no' }) : send(200, { Id: c.id, Name: '/' + c.name, State: stateOf(c), HostConfig: { NetworkMode: c.parent ? 'container:' + parentId(c) : 'bridge', AutoRemove: c.autoRemove }, Config: { StopTimeout: c.timeout } });
+  calls.push((m[2] || 'remove') + ':' + c.name);
+  if (!m[2]) { if (c.running) return send(409, { message: 'it is running' }); if (c.keeps) return send(500, { message: 'busy' }); remove(c); return send(204); }
+  if (m[2] === 'rename') { const name = u.searchParams.get('name'); if (at(name)) return send(409, { message: 'in use' }); if (c.nameFails > 0) { c.nameFails--; return send(500, { message: 'no' }); } c.name = name; event(c, 'rename'); return send(204); }
   if (m[2] === 'stop' && c.hangs) return undefined;   // no answer, ever
   if (m[2] === 'stop' && c.stuck) { signal(c.name, 15); setTimeout(() => send(500, { message: 'tried to kill container, but did not receive an exit event' }), 50); const was = c.pid; setTimeout(() => { if (c.pid === was) end(c.name); }, c.stuck); return undefined; }
   if (m[2] === 'stop') { if (!c.running) return send(304); signal(c.name, 15); setTimeout(() => { if (c.running) end(c.name); send(204); }, c.slow); return undefined; }
   if (m[2] === 'restart') { signal(c.name, 15); end(c.name); start(c.name); return send(204); }
   if (c.running) return send(304);
+  if (c.parent && !C[parentId(c)]) { c.error = 'joining network namespace of container: No such container: ' + parentId(c); c.finished ||= new Date().toISOString(); return send(404, { message: c.error }); }
   if (c.startFails > 0) { c.startFails--; return send(500, { message: 'cannot join network <b>x</b>' }); }
   start(c.name);
   return send(204);
@@ -155,9 +160,93 @@ async function edge() {
   await cli('stop'); await unlisten(); finish();
 }
 
+/* ---------- a parent that is replaced ---------- */
+let made = 0;
+const newId = () => (++made).toString(16).padStart(64, 'f');
+const remove = c => { delete C[c.id]; event(c, 'destroy'); };
+const TPL = R + '/boot/config/plugins/dockerMan/templates-user', OF_UNRAID = { 'net.unraid.docker.managed': 'dockerman' };
+/* what the script "recreate" does on a server: a second container from the template */
+let create = { fails: 0, slow: 0, net: '' };
+function makes(name, done) {
+  calls.push('make:' + name);
+  if (create.fails > 0) { create.fails--; done(null); return; }
+  setTimeout(() => { const parent = create.net || template(name); done(add(name + '.jumpstart-new', { id: newId(), parent, parentId: at(parent).id, labels: OF_UNRAID, fresh: true, finished: '0001-01-01T00:00:00Z', first: true })); }, create.slow);
+}
+const template = name => (fs.readFileSync(`${TPL}/my-${name}.xml`, 'utf8').match(/container:([\w.-]+)/) || [])[1];
+const withTemplate = (name, net, extra = '') => fs.writeFileSync(`${TPL}/my-${name}.xml`, `<?xml version="1.0"?><Container version="2"><Name>${name}</Name><Network>${net}</Network><ExtraParams>${extra}</ExtraParams></Container>`);
+/* an update of Unraid: the container is removed and created again under the same name */
+function update(name) { const c = at(name); if (c.running) { signal(name, 15); end(name); } remove(c); add(name, { id: newId(), labels: OF_UNRAID }); start(name); }
+const family = (o = {}) => { add('vpn', { labels: OF_UNRAID }); start('vpn', false); add('a', Object.assign({ parent: 'vpn', labels: OF_UNRAID }, o)); start('a', false); withTemplate('a', 'container:vpn'); };
+const fixed = c => at(c) && at(c).running && at(c).ns === at('vpn').ns && at(c).name === c && !Object.values(C).some(x => /jumpstart-new/.test(x.name));
+async function rscene(...x) { await scene(...x); create = { fails: 0, slow: 0, net: '' }; fs.rmSync(TPL, { recursive: true, force: true }); fs.mkdirSync(TPL, { recursive: true }); }
+
+const makeRecreate = () => fs.writeFileSync(R + '/usr/local/emhttp/plugins/unraid-jumpstart/scripts/recreate', `#!/usr/bin/env php
+<?php require getenv('JS_ROOT') . '/usr/local/emhttp/plugins/unraid-jumpstart/include/jumpstart.php';
+[$s, $b] = js_call('POST', '/test/create?name=' . $argv[1]); if ($s !== 201) { echo "Docker could not create it\n"; exit(1); } echo 'ok ' . json_decode($b, true)['Id'] . "\n";`, { mode: 0o755 });
+
+async function replace() {
+  let was; makeRecreate();
+  await rscene('the parent is replaced'); family(); add('b', { parent: 'vpn', labels: OF_UNRAID }); start('b', false); withTemplate('b', 'none', '--memory=1g --net=container:vpn');
+  add('off', { parent: 'vpn', labels: OF_UNRAID }); withTemplate('off', 'container:vpn'); await cli('start'); await quiet(5); update('vpn');
+  await until(() => fixed('a') && fixed('b'), 'both are created again and connected'); ok(calls.indexOf('make:a') < calls.indexOf('stop:a') && calls.indexOf('stop:a') < calls.indexOf('remove:a'), 'first the new one, then the old one is stopped and removed');
+  await until(() => /Containers were reconnected.*was replaced.*(a, b|b, a)\./.test(notes()), 'one notice'); ok(!at('off').running && did('make', 'off') === 0, 'the one that was off stays as it was');
+  await quiet(900); ok(did('make', 'a') === 1 && did('stop', 'a') === 1, 'only once'); ok(state().last.a.what === 'recreated', 'and is in the history');
+
+  await rscene('a chain'); family(); add('c', { parent: 'a', labels: OF_UNRAID }); start('c', false); withTemplate('c', 'container:a'); await cli('start'); await quiet(5); update('vpn');
+  await until(() => fixed('a') && fixed('c'), 'the middle one and the last one'); ok(calls.indexOf('make:c') > calls.indexOf('start:a.jumpstart-new') && calls.indexOf('make:c') > calls.indexOf('rename:a.jumpstart-new'), 'in this order');
+
+  await rscene('it was stopped, and Docker refuses to start it'); family(); end('a'); await cli('start'); update('vpn'); await quiet(60); ok(did('make', 'a') === 0 && !at('a').running, 'stopped: left alone');
+  at('a').error = 'joining network namespace of container: No such container: x'; await until(() => fixed('a'), 'refused: created again and started'); ok(did('stop', 'a') === 0, 'without a stop');
+  await rscene('the same, long ago'); family(); end('a'); at('a').error = 'No such container: x'; at('a').finished = new Date(Date.now() - 8 * 864e5).toISOString(); await cli('start'); update('vpn'); await quiet(90); ok(did('make', 'a') === 0, 'left alone');
+
+  await rscene('it can not be created', { REPAIR_NOTICE: 'no' }); family(); create.fails = 3; await cli('start'); await quiet(5); was = at('a').pid; update('vpn'); await until(() => did('make', 'a') === 2, 'tried again');
+  ok(at('a').pid === was && did('stop', 'a') === 0 && did('remove', 'a') === 0, 'the old one still runs'); ok(!/could not be reconnected/.test(notes()) && state().last.a.what === 'failed', 'no notice yet'); await until(() => fixed('a'), 'then it works', 15000);
+  await rscene('the new one uses another network'); family(); add('other'); start('other', false); create.net = 'other'; await cli('start'); await quiet(5); was = at('a').pid; update('vpn'); await until(() => state().last.a, 'refused'); ok(at('a').pid === was && did('remove', 'a.jumpstart-new') === 1 && did('stop', 'a') === 0, 'the new one is removed, the old one runs on');
+
+  await rscene('the old one can not be removed'); family({ keeps: true }); await cli('start'); await quiet(5); update('vpn'); await until(() => did('remove', 'a') === 1, 'it fails'); await quiet(8); ok(at('a') && !Object.values(C).some(c => /jumpstart-new/.test(c.name)), 'the new one is removed'); at('a').keeps = false; await until(() => fixed('a'), 'the next try works', 12000);
+  await rscene('the new one does not get the name'); family(); await cli('start'); await quiet(5); update('vpn'); create.slow = 0; const t = setInterval(() => { const x = at('a.jumpstart-new'); if (x && x.first) { x.first = false; x.nameFails = 2; } }, 1); await until(() => fixed('a'), 'a later look gives it the name and starts it', 12000); clearInterval(t); ok(did('rename', 'a.jumpstart-new') === 3 && did('make', 'a') === 1, 'the third time'); ok(notes().split('a is stopped').length === 2, 'and one notice');
+  await rscene('the new one does not start'); family(); await cli('start'); await quiet(5); update('vpn'); const t2 = setInterval(() => { const x = at('a.jumpstart-new'); if (x && x.first) { x.first = false; x.startFails = 2; } }, 1); await until(() => fixed('a'), 'it is started later', 12000); clearInterval(t2); ok(did('make', 'a') === 1, 'without a second one');
+  await cli('stop'); await unlisten(); finish();
+}
+
+/* what takes long */
+async function late() {
+  let was; makeRecreate();
+  await rscene('never'); family(); create.fails = 99; await cli('start'); await quiet(5); was = at('a').pid; update('vpn'); await until(() => /a could not be reconnected.*Docker could not create it/.test(notes()), 'one notice', 40000); ok(at('a').pid === was, 'the old one still runs');
+  await rscene('only tell', { LOST: 'notify' }); family(); await cli('start'); await quiet(5); update('vpn'); await until(() => /was replaced.*have no connection.*: a\. Create them again/.test(notes()), 'a notice'); await quiet(900); ok(did('make', 'a') === 0 && notes().split('without a network').length === 2, 'one, and nothing else');
+  await rscene('off', { LOST: 'off' }); family(); add('s', { parent: 'vpn', labels: { 'com.docker.compose.project': 'media' } }); start('s', false); await cli('start'); await quiet(5); update('vpn'); await quiet(900); ok(did('make', 'a') === 0 && notes() === '', 'nothing');
+  await rscene('nothing says what its parent is'); family(); add('s', { parent: 'vpn', labels: { 'com.docker.compose.project': 'media' } }); start('s', false); add('n', { parent: 'vpn' }); start('n', false); add('w', { parent: 'vpn', labels: OF_UNRAID }); start('w', false); withTemplate('w', 'container:old');
+  await cli('start'); await quiet(5); update('vpn'); await until(() => fixed('a'), 'the one with a template is repaired'); ok(!/s has no network/.test(notes()), 'no hurry with the others'); await until(() => /s has no network.*Compose stack media/.test(notes()) && /n has no network.*not created with an Unraid/.test(notes()) && /w has no network.*names the container old/.test(notes()), 'a notice for each', 25000); await quiet(400); event(at('vpn'), 'rename'); await quiet(500); ok(notes().split('has no network').length === 4, 'only one');
+  await cli('stop'); await unlisten(); finish();
+}
+
+/* interrupted, and the rarer cases */
+async function broken() {
+  makeRecreate();
+  await rscene('someone stops it while the new one is made'); family(); create.slow = 600; await cli('start'); await quiet(5); update('vpn'); await until(() => did('make', 'a') === 1, 'it begins'); signal('a', 15); end('a'); await quiet(120); ok(!at('a').running && did('start', 'a') === 0 && !at('a.jumpstart-new'), 'it stays stopped, and the new one is removed');
+  await rscene('the same, and it takes its time to end'); family({ slow: 900 }); create.slow = 300; await cli('start'); await quiet(5); update('vpn'); await until(() => did('make', 'a') === 1, 'it begins'); signal('a', 15); await sleep(600); ok(did('stop', 'a') === 0 && !at('a.jumpstart-new'), 'no stop of our own'); end('a'); await quiet(60); ok(!at('a').running && did('remove', 'a') === 0, 'it stays stopped');
+  await rscene('someone stops it during our stop'); family({ slow: 600 }); await cli('start'); await quiet(5); update('vpn'); await until(() => did('stop', 'a') === 1, 'it begins'); await sleep(100); signal('a', 15); await until(() => at('a').ends, 'it ended'); await quiet(60); ok(!at('a').running && did('remove', 'a') === 0 && !at('a.jumpstart-new'), 'the same');
+  await rscene('someone removes it while the new one is made'); family(); create.slow = 600; await cli('start'); await quiet(5); update('vpn'); await until(() => did('make', 'a') === 1, 'it begins'); signal('a', 9); end('a'); remove(at('a')); await quiet(120); ok(!at('a') && !at('a.jumpstart-new'), 'it is not brought back');
+  await rscene('killed while the new one is made'); family(); create.slow = 600; await cli('start'); await quiet(5); update('vpn'); await until(() => did('make', 'a') === 1, 'it begins'); kill9(); await sleep(800); ok(at('a.jumpstart-new') && at('a').running, 'the new one is left over'); create.slow = 0; await cli('start'); await until(() => fixed('a'), 'the next daemon removes it and does it afresh');
+  await rscene('killed during the stop'); family({ slow: 1500 }); await cli('start'); await quiet(5); update('vpn'); await until(() => did('stop', 'a') === 1, 'it begins'); await sleep(100); kill9(); await cli('start'); await until(() => at('a').ends, 'it ended'); await until(() => fixed('a'), 'the next daemon goes on', 12000);
+  await rscene('killed after the old one was removed'); family(); await cli('start'); await quiet(5); update('vpn'); const t3 = setInterval(() => { const x = at('a.jumpstart-new'); if (x && x.first) { x.first = false; x.nameFails = 1; } }, 1); await until(() => did('rename', 'a.jumpstart-new') === 1, 'it has no name yet'); clearInterval(t3); kill9(); await sleep(100); await cli('start'); await until(() => fixed('a'), 'the next daemon starts it');
+  await rscene('created with --rm'); family({ autoRemove: true, vanishes: true }); await cli('start'); await quiet(5); update('vpn'); await until(() => fixed('a'), 'connected', 12000);
+
+
+  await rscene('while Unraid updates, and during a backup'); family(); const job = path.join(R, 'proc/88888'), mark = R + '/tmp/appdata.backup'; fs.mkdirSync(job, { recursive: true }); fs.writeFileSync(job + '/cmdline', '/usr/bin/php\0-q\0/usr/local/emhttp/plugins/dynamix.docker.manager/scripts/update_container\0b\0');
+  await cli('start'); await quiet(5); update('vpn'); await quiet(60); ok(did('make', 'a') === 0 && /updating/.test(state().wait.a), 'not while it updates'); fs.writeFileSync(job + '/cmdline', 'php\0/usr/local/emhttp/plugins/appdata.backup/scripts/backup.php\0'); fs.mkdirSync(mark, { recursive: true }); fs.writeFileSync(mark + '/running', '88888');
+  await quiet(60); ok(did('make', 'a') === 0 && /Backup/.test(state().wait.a), 'not during a backup'); fs.rmSync(job, { recursive: true }); fs.rmSync(mark, { recursive: true }); await until(() => fixed('a'), 'then it is done');
+  await rscene('it does not stay up'); family(); at('vpn').health = 'healthy'; await cli('start'); await quiet(5); update('vpn'); health('vpn', 'starting'); await quiet(60); ok(did('make', 'a') === 0, 'not while the new parent is not healthy'); health('vpn', 'healthy'); await until(() => fixed('a'), 'then it is done');
+  await rscene('its parent is replaced while it is stopped here', { REPAIR_NOTICE: 'no' }); family({ startFails: 99 }); await cli('start'); await quiet(5); again('vpn'); await until(() => did('start', 'a') === 1, 'the start fails'); update('vpn'); await until(() => fixed('a'), 'created again', 15000);
+  await cli('stop'); ok(!fs.existsSync(RUN + '/pending.json'), 'nothing is left to do'); await unlisten(); finish();
+}
+
 (async () => {
   await listen();
   if (PART === 'edge') return edge();
+  if (PART === 'replace') return replace();
+  if (PART === 'broken') return broken();
+  if (PART === 'late') return late();
   await scene('one parent, two children');
   add('vpn'); start('vpn', false); add('a', { parent: 'vpn' }); start('a', false); add('b', { parent: 'vpn' }); start('b', false); add('other'); start('other', false);
   let o = await cli('start'); ok(o.rc === 0 && o.out === 'Jump Start is running.', o.out);

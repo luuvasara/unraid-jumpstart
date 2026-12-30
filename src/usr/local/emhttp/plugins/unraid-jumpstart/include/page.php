@@ -29,6 +29,7 @@ function js_network_text(string $id, array $list, array $n): string {
   switch ($n['state']) {
     case 'ok': return "$of Connected to it.";
     case 'lost': return "$of Cut off: $by restarted and has a new network.";
+    case 'replaced': return ($n['direct'] ? "Used the network of $by." : 'Uses the network of another container.') . " Cut off: $by was replaced and has a new network.";
     case 'waiting': return "$of Cut off: $by is not running.";
     case 'unknown': return "$of Not known whether it is connected.";
   }
@@ -44,8 +45,9 @@ function js_view(): array {
   $list = js_load();
   $rows = [];
   foreach ($list ?? [] as $id => $c) {
-    $n = js_network($id, $list);
     $name = $c['Name'];
+    if (substr($name, -strlen(JS_NEW)) === JS_NEW) continue;   // about to take the place of another one
+    $n = js_network($id, $list);
     $rows[] = [
       'name' => $name, 'state' => $c['State'], 'up' => $c['Up'],
       'health' => !$c['Up'] ? 'off' : ($c['Paused'] ? 'paused' : $c['Health']),
@@ -55,7 +57,7 @@ function js_view(): array {
     ];
   }
   /* what needs attention first, then those that share a network, then the rest */
-  $rank = fn($r) => in_array($r['net'], ['lost', 'waiting', 'gone'], true) || $r['health'] === 'unhealthy' ? 0 : ($r['shares'] ? 1 : ($r['up'] ? 2 : 3));
+  $rank = fn($r) => in_array($r['net'], ['lost', 'waiting', 'replaced', 'gone'], true) || $r['health'] === 'unhealthy' ? 0 : ($r['shares'] ? 1 : ($r['up'] ? 2 : 3));
   usort($rows, fn($a, $b) => [$rank($a), strtolower($a['name'])] <=> [$rank($b), strtolower($b['name'])]);
   return $d = ['time' => time(), 'cfg' => $cfg, 'problem' => $problem, 'running' => $running, 'docker' => $list !== null, 'unraid' => js_unraid_does_it(),
     'rows' => $rows, 'history' => array_values((array)($state['history'] ?? []))];

@@ -9,11 +9,17 @@ for t in unit pages-test; do
   if [ -s "$HERE/tests/.work/$t.err" ]; then echo "FAIL $t.php wrote to stderr:"; head -5 "$HERE/tests/.work/$t.err"; fail=1; fi
 done
 if node -e 'require("jsdom")' 2>/dev/null; then node "$HERE/tests/dom-test.js" || fail=1; else echo "SKIP dom-test.js: jsdom not installed here, run it in an image that has it"; fi
-# two parts at the same time
+# the parts at the same time
+timeout 400 node "$HERE/tests/daemon-test.js" replace >"$HERE/tests/.work/replace.txt" 2>&1 & REPLACE=$!
+timeout 400 node "$HERE/tests/daemon-test.js" broken >"$HERE/tests/.work/broken.txt" 2>&1 & BROKEN=$!
+timeout 400 node "$HERE/tests/daemon-test.js" late >"$HERE/tests/.work/late.txt" 2>&1 & LATE=$!
 timeout 400 node "$HERE/tests/daemon-test.js" edge >"$HERE/tests/.work/edge.txt" 2>&1 & EDGE=$!
 timeout 400 node "$HERE/tests/daemon-test.js" main || fail=1
 wait "$EDGE" || fail=1
-cat "$HERE/tests/.work/edge.txt"
+wait "$REPLACE" || fail=1
+wait "$BROKEN" || fail=1
+wait "$LATE" || fail=1
+cat "$HERE/tests/.work/edge.txt" "$HERE/tests/.work/replace.txt" "$HERE/tests/.work/broken.txt" "$HERE/tests/.work/late.txt"
 # the build refuses test data
 D=$HERE/src/usr/local/emhttp/plugins/unraid-jumpstart/data/test-data.json
 trap 'rm -f "$D"' EXIT
