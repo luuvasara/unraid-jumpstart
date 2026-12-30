@@ -695,14 +695,16 @@ final class JumpStart {
     $j['new'] = $m[1];
     $i = js_get("/containers/{$m[1]}/json");
     if (!is_array($i) || ($i['HostConfig']['NetworkMode'] ?? '') !== "container:{$j['parent']}" || ($i['Name'] ?? '') !== "/{$j['name']}" . JS_NEW) { $this->notMade($id, "the container made from its template does not use the network of {$this->nameOf($j['parent'])}"); return; }
-    /* that took a moment, so look again before the old one is touched */
+    /* that took a moment, so look again before the old one is touched; the events after the answer, so that a stop which
+     * the answer shows is known too */
+    $old = js_get("/containers/$id/json");
     $this->readEvents();
     if (!isset($this->jobs[$id])) return;
-    $old = js_get("/containers/$id/json");
     if ($old === false) { $this->dropJob($id, 'it was removed'); return; }
     if ($old === null) { $this->notMade($id, 'no answer from Docker'); return; }
     $old = js_detail($old);
     if (isset($this->stopping[$id])) { $this->dropJob($id, 'something else is stopping it'); return; }
+    if ($old['Name'] !== $j['name']) { $this->dropJob($id, 'it was renamed'); return; }
     if ($old['Paused']) { $this->dropJob($id, 'it was paused'); return; }
     if ($old['StartedAt'] !== $j['started']) { $this->dropJob($id, 'someone else started it'); return; }
     if ($this->ending || now() < $this->holdUntil || $this->backup()) {

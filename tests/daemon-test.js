@@ -62,7 +62,8 @@ function answer(q, r) {
   if (p === '/test/create') { const name = u.searchParams.get('name'); return makes(name, made => send(made ? 201 : 500, made ? { Id: made.id } : { message: 'no' })); }
   const m = p.match(/^\/containers\/([0-9a-f]+)(?:\/(json|stop|start|restart|rename))?$/), c = m && C[m[1]];
   if (!c) return send(404, { message: 'No such container' });
-  if (m[2] === 'json') return c.mute ? send(500, { message: 'no' }) : send(200, { Id: c.id, Name: '/' + c.name, State: stateOf(c), HostConfig: { NetworkMode: c.parent ? 'container:' + parentId(c) : 'bridge', AutoRemove: c.autoRemove }, Config: { StopTimeout: c.timeout } });
+  if (m[2] === 'json' && c.cuts && did('make', c.name)) { c.cuts = false; signal(c.name, 15); end(c.name); }   // stopped by someone just before this answer
+  if (m[2] === 'json') return c.mute ? send(500, { message: 'no' }) : send(200, { Id: c.id, Name: '/' + c.name, Created: c.created, State: stateOf(c), HostConfig: { NetworkMode: c.parent ? 'container:' + parentId(c) : 'bridge', AutoRemove: c.autoRemove }, Config: { StopTimeout: c.timeout } });
   calls.push((m[2] || 'remove') + ':' + c.name);
   if (!m[2]) { if (c.running) return send(409, { message: 'it is running' }); if (c.goes) return send(409, { message: 'removal is already in progress' }); if (c.keeps) return send(500, { message: 'busy' }); remove(c); return send(204); }
   if (m[2] === 'rename') { const name = u.searchParams.get('name'); if (at(name)) return send(409, { message: 'in use' }); if (c.nameFails > 0) { c.nameFails--; return send(500, { message: 'no' }); } c.name = name; event(c, 'rename'); return send(204); }
@@ -201,6 +202,10 @@ async function replace() {
   await rscene('it was stopped, and Docker refuses to start it'); family(); end('a'); await cli('start'); update('vpn'); await quiet(60); ok(did('make', 'a') === 0 && !at('a').running, 'stopped: left alone');
   at('a').error = 'joining network namespace of container: No such container: x'; await until(() => fixed('a'), 'refused: created again and started'); ok(did('stop', 'a') === 0, 'without a stop');
   await rscene('the same, long ago'); family(); end('a'); at('a').error = 'No such container: x'; at('a').finished = new Date(Date.now() - 8 * 864e5).toISOString(); await cli('start'); update('vpn'); await quiet(90); ok(did('make', 'a') === 0, 'left alone');
+
+  await rscene('the same, and it never ran'); family(); end('a'); Object.assign(at('a'), { fresh: true, finished: '0001-01-01T00:00:00Z', created: new Date().toISOString(), error: 'No such container: x' }); await cli('start'); update('vpn'); await until(() => fixed('a'), 'created again and started');
+  await rscene('someone stops it just before the old one would be'); family({ cuts: true }); await cli('start'); await quiet(5); update('vpn'); await until(() => did('make', 'a') === 1, 'it begins'); await quiet(90); ok(at('a') && !at('a').running && did('start', 'a') === 0 && !at('a.jumpstart-new'), 'it stays stopped');
+  await rscene('someone renames it meanwhile'); family(); create.slow = 400; await cli('start'); await quiet(5); update('vpn'); await until(() => did('make', 'a') === 1, 'it begins'); const ren = at('a'); ren.name = 'mine'; await quiet(60); ok(C[ren.id] && ren.running && did('stop', 'mine') === 0 && !at('a'), 'it is left alone');
 
   await rscene('it can not be created', { REPAIR_NOTICE: 'no' }); family(); create.fails = 3; await cli('start'); await quiet(5); was = at('a').pid; update('vpn'); await until(() => did('make', 'a') === 2, 'tried again');
   ok(at('a').pid === was && did('stop', 'a') === 0 && did('remove', 'a') === 0, 'the old one still runs'); ok(!/could not be reconnected/.test(notes()) && state().last.a.what === 'failed', 'no notice yet'); await until(() => fixed('a'), 'then it works', 15000);

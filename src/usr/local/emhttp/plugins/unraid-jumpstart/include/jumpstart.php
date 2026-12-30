@@ -221,6 +221,7 @@ function js_detail(array $i): array {
     'Pid' => (int)($s['Pid'] ?? 0),
     'StartedAt' => (string)($s['StartedAt'] ?? ''),
     'FinishedAt' => (string)($s['FinishedAt'] ?? ''),
+    'Created' => (string)($i['Created'] ?? ''),
     'Error' => (string)($s['Error'] ?? ''),
     'AutoRemove' => !empty($i['HostConfig']['AutoRemove']),
     'StopTimeout' => $i['Config']['StopTimeout'] ?? null,
@@ -264,7 +265,7 @@ function js_new_parent(string $id, array $c, array $names): array {
 /* Did Docker refuse the last start of this stopped container because its parent no longer exists? Someone wanted it to
  * run then. One that ended long ago is not brought back. */
 function js_refused(array $c): bool { return js_ended_lately($c) && stripos($c['Error'], 'No such container') !== false; }
-function js_ended_lately(array $c): bool { return $c['Known'] && !$c['Running'] && time() - (int)strtotime($c['FinishedAt']) < JS_REFUSED_DAYS * 86400; }
+function js_ended_lately(array $c): bool { return $c['Known'] && !$c['Running'] && time() - max((int)strtotime($c['FinishedAt']), (int)strtotime($c['Created'])) < JS_REFUSED_DAYS * 86400; }   // one that never ran has no end
 /* All containers as [full ID => js_short() or js_detail()], null when Docker did not say. Details only for the ones that
  * share a network, for the unhealthy ones, and for $also. 'ParentId' is '' when there is no parent, null when the parent
  * does not exist; then there are 'NewParentId' and 'Gone' too, and 'Refused': it is stopped but was meant to run. */
